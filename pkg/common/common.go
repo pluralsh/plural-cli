@@ -1,19 +1,21 @@
 package common
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/pkg/browser"
 	"github.com/urfave/cli"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
+	"github.com/pluralsh/plural-cli/pkg/bridge"
 	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/pkg/crypto"
 	"github.com/pluralsh/plural-cli/pkg/provider"
@@ -25,7 +27,9 @@ import (
 )
 
 var (
-	loggedIn = false
+	loggedIn       = false
+	newAuthService = func() *bridge.AuthService { return bridge.NewAuthService(bridge.PluralAuthFactory{}, 0) }
+	openLoginURL   = browser.OpenURL
 )
 
 func HandleLogin(c *cli.Context) error {
@@ -38,80 +42,67 @@ func HandleLogin(c *cli.Context) error {
 }
 
 func login(c *cli.Context) error {
+	conf := &config.Config{Endpoint: c.String("endpoint")}
+	auth := newAuthService()
+	ctx := context.Background()
+	serviceAccount := c.String("service-account")
+
 	if config.Exists() {
 		conf := config.Read()
 		if Affirm(fmt.Sprintf("It looks like your current Plural user is %s, use this profile?", conf.Email), "PLURAL_LOGIN_AFFIRM_CURRENT_USER") {
-			return postLogin(&conf, c, false)
+			return establishLogin(ctx, auth, &conf, serviceAccount, serviceAccount != "" && c.Command.Name == "login")
 		}
 	}
 
-	conf := &config.Config{Endpoint: c.String("endpoint")}
-	client := api.FromConfig(conf)
-	device, err := client.DeviceLogin()
+	device, err := auth.BeginDeviceLogin(ctx, conf.Endpoint)
 	if err != nil {
-		return api.GetErrorResponse(err, "DeviceLogin")
+		return authError(err)
 	}
 
-	fmt.Printf("logging into Plural at %s\n", device.LoginUrl)
-	if err := browser.OpenURL(device.LoginUrl); err != nil {
-		fmt.Printf("Open %s in your browser to proceed\n", device.LoginUrl)
+	fmt.Printf("logging into Plural at %s\n", device.LoginURL)
+	if err := openLoginURL(device.LoginURL); err != nil {
+		fmt.Printf("Open %s in your browser to proceed\n", device.LoginURL)
 	}
 
-	var jwt string
-	for {
-		result, err := client.PollLoginToken(device.DeviceToken)
-		if err == nil {
-			jwt = result
-			break
-		}
-
-		time.Sleep(2 * time.Second)
+	jwt, err := auth.AwaitDeviceLogin(ctx, conf.Endpoint, device.DeviceToken)
+	if err != nil {
+		return authError(err)
 	}
 
 	conf.Token = jwt
 	conf.ReportErrors = Affirm("Would you be willing to report any errors to Plural to help with debugging?", "PLURAL_LOGIN_AFFIRM_REPORT_ERRORS")
-	return postLogin(conf, c, true)
+	return establishLogin(ctx, auth, conf, serviceAccount, serviceAccount == "" || c.Command.Name == "login")
 }
 
-func postLogin(conf *config.Config, c *cli.Context, needsToken bool) error {
-	client := api.FromConfig(conf)
-	me, err := client.Me()
+func establishLogin(ctx context.Context, auth *bridge.AuthService, conf *config.Config, serviceAccount string, persist bool) error {
+	profiles := bridge.LegacyProfileStore{}
+	session, err := auth.EstablishSession(ctx, conf.Endpoint, conf.Token, serviceAccount, persist, func(event bridge.AuthEvent) {
+		switch event.Kind {
+		case bridge.AuthEventIdentified:
+			fmt.Printf("\nLogged in as %s!\n", event.Email)
+		case bridge.AuthEventImpersonated:
+			fmt.Printf("Assumed service account %s\n", serviceAccount)
+		}
+	})
 	if err != nil {
-		return api.GetErrorResponse(err, "Me")
+		return authError(err)
 	}
 
-	conf.Email = me.Email
-	fmt.Printf("\nLogged in as %s!\n", me.Email)
-
-	saEmail := c.String("service-account")
-	if saEmail != "" {
-		jwt, email, err := client.ImpersonateServiceAccount(saEmail)
-		if err != nil {
-			return api.GetErrorResponse(err, "ImpersonateServiceAccount")
-		}
-
-		conf.Email = email
-		conf.Token = jwt
-		fmt.Printf("Assumed service account %s\n", saEmail)
-		client = api.FromConfig(conf)
-		needsToken = c.Command.Name == "login"
-	}
-
-	// Platform only returns plaintext at creation. Reuse an authenticated
-	// profile and keep temporary service account impersonation in memory.
-	if needsToken {
-		token, err := client.CreateAccessToken()
-		if err != nil {
-			return api.GetErrorResponse(err, "CreateAccessToken")
-		}
-		conf.Token = token
-		if err := conf.Flush(); err != nil {
+	conf.Email = session.EffectiveEmail
+	conf.Token = session.Credential
+	if persist {
+		if err := profiles.Persist(ctx, conf); err != nil {
 			return err
 		}
 	}
+	return profiles.Activate(ctx, conf)
+}
 
-	config.SetConfig(conf)
-	return nil
+func authError(err error) error {
+	if appErr, ok := errors.AsType[*bridge.Error](err); ok {
+		return api.GetErrorResponse(appErr.Err, string(appErr.Operation))
+	}
+	return err
 }
 
 func Preflights(c *cli.Context) error {
@@ -204,8 +195,7 @@ func IsUUIDv4(input string) bool {
 func GetIdAndName(input string) (id, name *string) {
 	switch {
 	case strings.HasPrefix(input, "@"):
-		h := strings.Trim(input, "@")
-		name = &h
+		name = new(strings.Trim(input, "@"))
 	case IsUUIDv4(input):
 		id = &input
 	default:
