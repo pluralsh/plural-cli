@@ -20,13 +20,13 @@ import (
 )
 
 type fakeLoader struct {
-	items  []clustersbridge.Summary
+	page   clustersbridge.Page
 	detail clustersbridge.Detail
 	err    error
 }
 
-func (f *fakeLoader) List(context.Context, string) ([]clustersbridge.Summary, error) {
-	return f.items, f.err
+func (f *fakeLoader) List(context.Context, *string, string) (clustersbridge.Page, error) {
+	return f.page, f.err
 }
 func (f *fakeLoader) Get(context.Context, string) (clustersbridge.Detail, error) {
 	return f.detail, f.err
@@ -45,10 +45,10 @@ func loadList(t *testing.T, model Model) Model {
 
 func TestOpenClusterDetailAndBack(t *testing.T) {
 	loader := &fakeLoader{
-		items: []clustersbridge.Summary{
+		page: clustersbridge.Page{Items: []clustersbridge.Summary{
 			{ID: "c1", Name: "production", Handle: "prod-eu", Version: "1.30.2", Distro: "EKS"},
 			{ID: "c2", Name: "staging", Handle: "staging", Version: "1.29.0", Distro: "EKS"},
-		},
+		}},
 		detail: clustersbridge.Detail{
 			Summary:  clustersbridge.Summary{ID: "c1", Name: "production", Handle: "prod-eu", Version: "1.30.2", Distro: "EKS"},
 			Self:     true,
@@ -57,8 +57,8 @@ func TestOpenClusterDetailAndBack(t *testing.T) {
 		},
 	}
 	model := loadList(t, New(t.Context(), loader, theme.New(colorprofile.ASCII)))
-	if model.mode != modeList || len(model.items) != 2 {
-		t.Fatalf("list state = mode=%d count=%d", model.mode, len(model.items))
+	if model.mode != modeList || len(model.page.Items) != 2 {
+		t.Fatalf("list state = mode=%d count=%d", model.mode, len(model.page.Items))
 	}
 	if !strings.Contains(model.View(80, 24), "@prod-eu") {
 		t.Fatalf("list missing handle:\n%s", model.View(80, 24))
@@ -83,6 +83,37 @@ func TestOpenClusterDetailAndBack(t *testing.T) {
 	}
 }
 
+func TestNextPrevPage(t *testing.T) {
+	loader := &fakeLoader{
+		page: clustersbridge.Page{
+			Items:     []clustersbridge.Summary{{ID: "c1", Name: "a", Handle: "a"}},
+			EndCursor: "c1",
+			HasNext:   true,
+		},
+	}
+	model := loadList(t, New(t.Context(), loader, theme.New(colorprofile.ASCII)))
+	if !strings.Contains(model.View(80, 24), "n next") {
+		t.Fatalf("missing next pager:\n%s", model.View(80, 24))
+	}
+	model, cmd := model.Update(tea.KeyPressMsg{Code: 'n'})
+	if cmd == nil {
+		t.Fatal("expected next-page list command")
+	}
+	loader.page = clustersbridge.Page{Items: []clustersbridge.Summary{{ID: "c2", Name: "b", Handle: "b"}}}
+	model, _ = model.Update(cmd())
+	if model.after == nil || *model.after != "c1" || len(model.prevCursors) != 1 {
+		t.Fatalf("after page turn after=%v prev=%v", model.after, model.prevCursors)
+	}
+	model, cmd = model.Update(tea.KeyPressMsg{Code: 'p'})
+	if cmd == nil {
+		t.Fatal("expected prev-page list command")
+	}
+	model, _ = model.Update(cmd())
+	if model.after != nil || len(model.prevCursors) != 0 {
+		t.Fatalf("after prev after=%v prev=%v", model.after, model.prevCursors)
+	}
+}
+
 func TestNoConsoleNavigatesToAccess(t *testing.T) {
 	loader := &fakeLoader{err: &bridge.Error{Code: bridge.ErrorUnauthenticated, Err: errors.New("connect")}}
 	model := loadList(t, New(t.Context(), loader, theme.New(colorprofile.ASCII)))
@@ -99,11 +130,11 @@ func TestClustersGoldens(t *testing.T) {
 	list := New(t.Context(), nil, theme.New(colorprofile.ASCII))
 	list.loading = false
 	list.mode = modeList
-	list.items = []clustersbridge.Summary{
+	list.page = clustersbridge.Page{Items: []clustersbridge.Summary{
 		{ID: "c1", Name: "production", Handle: "prod-eu", Version: "1.30.2", Distro: "EKS"},
 		{ID: "c2", Name: "staging", Handle: "staging", Version: "1.29.0", Distro: "EKS"},
 		{ID: "c3", Name: "edge", Version: "1.28.1", Distro: "K3S"},
-	}
+	}, HasNext: true, EndCursor: "c3"}
 
 	detail := list
 	detail.mode = modeDetail
@@ -159,11 +190,11 @@ func TestWriteClustersGoldens(t *testing.T) {
 	list := New(t.Context(), nil, theme.New(colorprofile.ASCII))
 	list.loading = false
 	list.mode = modeList
-	list.items = []clustersbridge.Summary{
+	list.page = clustersbridge.Page{Items: []clustersbridge.Summary{
 		{ID: "c1", Name: "production", Handle: "prod-eu", Version: "1.30.2", Distro: "EKS"},
 		{ID: "c2", Name: "staging", Handle: "staging", Version: "1.29.0", Distro: "EKS"},
 		{ID: "c3", Name: "edge", Version: "1.28.1", Distro: "K3S"},
-	}
+	}, HasNext: true, EndCursor: "c3"}
 	detail := list
 	detail.mode = modeDetail
 	detail.detail = clustersbridge.Detail{

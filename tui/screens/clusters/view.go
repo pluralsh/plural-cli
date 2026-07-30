@@ -45,9 +45,9 @@ func (m Model) headerStatus() string {
 		return m.theme.Success.Render(loCoalesce(m.detail.Distro, "ready"))
 	case modeList:
 		if m.filter != "" {
-			return m.theme.Muted.Render(fmt.Sprintf("%d matching", len(m.items)))
+			return m.theme.Muted.Render(fmt.Sprintf("%d matching", len(m.page.Items)))
 		}
-		return m.theme.Success.Render(fmt.Sprintf("%d clusters", len(m.items)))
+		return m.theme.Success.Render(fmt.Sprintf("%d clusters", len(m.page.Items)))
 	default:
 		return m.theme.Muted.Render("clusters")
 	}
@@ -75,9 +75,9 @@ func (m Model) bodyAndHelp(width int) (string, string) {
 		help := "r refresh · esc list · ctrl+c quit"
 		return page.Panel(m.theme, "Summary", m.detailLines(), width, 16, true), help
 	}
-	help := "↑/↓ select · enter open · / filter · r refresh · esc back"
+	help := "↑/↓ select · enter open · / filter · n/p page · r refresh · esc back"
 	if width < 100 {
-		help = "↑/↓ · enter · / filter · esc back"
+		help = "↑/↓ · enter · / · n/p page · esc back"
 	}
 	return page.Panel(m.theme, m.listTitle(), m.listLines(width), width, 14, true), help
 }
@@ -90,19 +90,21 @@ func (m Model) listTitle() string {
 }
 
 func (m Model) listLines(width int) []string {
-	if m.loading && len(m.items) == 0 {
+	if m.loading && len(m.page.Items) == 0 {
 		return []string{m.theme.Warning.Render("◌ Loading clusters…")}
 	}
 	if m.err != nil {
 		return []string{m.theme.Danger.Render("✗ Unable to load clusters"), m.theme.Danger.Render("Error  " + m.err.Error()), m.theme.Muted.Render("Press r to retry.")}
 	}
-	if len(m.items) == 0 {
+	if len(m.page.Items) == 0 {
 		return []string{m.theme.Warning.Render("○ No clusters found"), m.theme.Muted.Render("  Adjust the filter or connect another Console.")}
 	}
 	handleWidth := max(12, min(20, width/4))
 	nameWidth := max(12, min(24, width/3))
 	lines := []string{m.theme.Muted.Render("  " + pad("HANDLE", handleWidth) + " " + pad("NAME", nameWidth) + " " + pad("VERSION", 10) + " DISTRO")}
-	for i, item := range m.items {
+	start, end := visibleWindow(m.cursor, len(m.page.Items), 8)
+	for i := start; i < end; i++ {
+		item := m.page.Items[i]
 		cursor := "  "
 		if i == m.cursor {
 			cursor = "› "
@@ -118,7 +120,42 @@ func (m Model) listLines(width int) []string {
 		row := cursor + pad(handle, handleWidth) + " " + pad(item.Name, nameWidth) + " " + pad(version, 10) + " " + distro
 		lines = append(lines, ansi.Truncate(row, width-2, "…"))
 	}
+	if start > 0 || end < len(m.page.Items) {
+		lines = append(lines, m.theme.Muted.Render(fmt.Sprintf("  … %d–%d of %d", start+1, end, len(m.page.Items))))
+	}
+	if m.page.HasNext || len(m.prevCursors) > 0 {
+		pager := "page"
+		if len(m.prevCursors) > 0 {
+			pager += " · p prev"
+		}
+		if m.page.HasNext {
+			pager += " · n next"
+		}
+		lines = append(lines, "", m.theme.Muted.Render(pager))
+	}
 	return lines
+}
+
+func visibleWindow(cursor, count, size int) (start, end int) {
+	if count <= 0 {
+		return 0, 0
+	}
+	if size <= 0 {
+		size = count
+	}
+	if count <= size {
+		return 0, count
+	}
+	start = cursor - size/2
+	if start < 0 {
+		start = 0
+	}
+	end = start + size
+	if end > count {
+		end = count
+		start = end - size
+	}
+	return start, end
 }
 
 func (m Model) detailLines() []string {
