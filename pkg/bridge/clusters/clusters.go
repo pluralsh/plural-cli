@@ -13,6 +13,8 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/console"
 )
 
+const defaultPageSize int64 = 10
+
 var (
 	errNoConsole      = errors.New("connect a Console profile before browsing Console resources")
 	errMissingID      = errors.New("cluster id is required")
@@ -47,9 +49,17 @@ type Detail struct {
 	NodePools int
 }
 
+// Page is one cursor page of cluster summaries.
+type Page struct {
+	Items      []Summary
+	EndCursor  string
+	HasNext    bool
+	TotalShown int
+}
+
 // Loader is the narrow contract consumed by the Clusters screen.
 type Loader interface {
-	List(ctx context.Context, query string) ([]Summary, error)
+	List(ctx context.Context, after *string, query string) (Page, error)
 	Get(ctx context.Context, id string) (Detail, error)
 }
 
@@ -71,6 +81,7 @@ type ClientFactory func(token, url string) (API, error)
 type Service struct {
 	resolve   ConsoleResolver
 	newClient ClientFactory
+	pageSize  int64
 }
 
 // NewService wires production Console credentials and client construction.
@@ -80,6 +91,7 @@ func NewService(resolve ConsoleResolver) *Service {
 		newClient: func(token, url string) (API, error) {
 			return console.NewConsoleClient(token, url)
 		},
+		pageSize: defaultPageSize,
 	}
 }
 
@@ -100,20 +112,20 @@ func (s *Service) client(ctx context.Context) (API, error) {
 	return factory(token, url)
 }
 
-func (s *Service) List(ctx context.Context, query string) ([]Summary, error) {
+func (s *Service) List(ctx context.Context, after *string, query string) (Page, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Page{}, err
 	}
 	client, err := s.client(ctx)
 	if err != nil {
-		return nil, err
+		return Page{}, err
 	}
 	result, err := client.ListClusters()
 	if err != nil {
-		return nil, err
+		return Page{}, err
 	}
 	if result == nil || result.Clusters == nil {
-		return nil, nil
+		return Page{}, nil
 	}
 	items := make([]Summary, 0, len(result.Clusters.Edges))
 	for _, edge := range result.Clusters.Edges {
@@ -126,7 +138,7 @@ func (s *Service) List(ctx context.Context, query string) ([]Summary, error) {
 		}
 		items = append(items, summary)
 	}
-	return items, nil
+	return pageItems(items, after, s.pageSize), nil
 }
 
 func (s *Service) Get(ctx context.Context, id string) (Detail, error) {
@@ -149,6 +161,33 @@ func (s *Service) Get(ctx context.Context, id string) (Detail, error) {
 		return Detail{}, &bridge.Error{Code: bridge.ErrorUnavailable, Err: errMissingCluster}
 	}
 	return detailFromFragment(cluster), nil
+}
+
+func pageItems(items []Summary, after *string, pageSize int64) Page {
+	if pageSize <= 0 {
+		pageSize = defaultPageSize
+	}
+	start := 0
+	if after != nil && *after != "" {
+		for i, item := range items {
+			if item.ID == *after {
+				start = i + 1
+				break
+			}
+		}
+	}
+	if start > len(items) {
+		start = len(items)
+	}
+	end := start + int(pageSize)
+	if end > len(items) {
+		end = len(items)
+	}
+	page := Page{Items: items[start:end], TotalShown: end - start, HasNext: end < len(items)}
+	if len(page.Items) > 0 {
+		page.EndCursor = page.Items[len(page.Items)-1].ID
+	}
+	return page
 }
 
 func summaryFromFragment(node *gqlclient.ClusterFragment) Summary {

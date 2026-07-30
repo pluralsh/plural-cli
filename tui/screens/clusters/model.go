@@ -33,6 +33,8 @@ const (
 	keyActionRefresh
 	keyActionFilter
 	keyActionConnectConsole
+	keyActionNextPage
+	keyActionPrevPage
 )
 
 var keyActionKeystrokes = map[keyAction][]string{
@@ -43,6 +45,8 @@ var keyActionKeystrokes = map[keyAction][]string{
 	keyActionRefresh:        {"r"},
 	keyActionFilter:         {"/"},
 	keyActionConnectConsole: {"c"},
+	keyActionNextPage:       {"n", "right", "]"},
+	keyActionPrevPage:       {"p", "left", "["},
 }
 
 func actionForKeystroke(keystroke string) keyAction {
@@ -58,7 +62,7 @@ func actionForKeystroke(keystroke string) keyAction {
 
 type initMsg struct{}
 type listedMsg struct {
-	items   []clustersbridge.Summary
+	page    clustersbridge.Page
 	err     error
 	request uint64
 }
@@ -79,15 +83,19 @@ type Model struct {
 	needsAuth bool
 	request   uint64
 
-	items       []clustersbridge.Summary
+	page        clustersbridge.Page
 	cursor      int
 	filter      string
 	filterInput textinput.Model
+	after       *string
+	prevCursors []string
 
 	detail     clustersbridge.Detail
 	detailID   string
 	listCursor int
+	listAfter  *string
 	listFilter string
+	listPrev   []string
 }
 
 func New(ctx context.Context, loader clustersbridge.Loader, t theme.Theme) Model {
@@ -108,7 +116,7 @@ func (m Model) Init() tea.Cmd {
 	return func() tea.Msg { return initMsg{} }
 }
 
-func (m *Model) beginList() tea.Cmd {
+func (m *Model) beginList(after *string) tea.Cmd {
 	m.loading = true
 	m.request++
 	request := m.request
@@ -116,8 +124,8 @@ func (m *Model) beginList() tea.Cmd {
 	loader := m.loader
 	ctx := m.ctx
 	return func() tea.Msg {
-		items, err := loader.List(ctx, query)
-		return listedMsg{items: items, err: err, request: request}
+		page, err := loader.List(ctx, after, query)
+		return listedMsg{page: page, err: err, request: request}
 	}
 }
 
@@ -137,15 +145,17 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case initMsg:
 		m.mode = modeList
-		m.items = nil
+		m.page = clustersbridge.Page{}
 		m.cursor = 0
+		m.after = nil
+		m.prevCursors = nil
 		m.err = nil
 		m.needsAuth = false
 		if m.loader == nil {
 			m.loading = false
 			return m, nil
 		}
-		return m, m.beginList()
+		return m, m.beginList(nil)
 	case listedMsg:
 		if msg.request != m.request {
 			return m, nil
@@ -154,8 +164,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.err = msg.err
 		m.needsAuth = bridge.IsCode(msg.err, bridge.ErrorUnauthenticated)
 		if msg.err == nil {
-			m.items = msg.items
-			m.cursor = clampCursor(m.cursor, len(m.items))
+			m.page = msg.page
+			m.cursor = clampCursor(m.cursor, len(m.page.Items))
 			m.mode = modeList
 		}
 		return m, nil
@@ -195,7 +205,9 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.filterInput.Blur()
 			m.mode = modeList
 			m.cursor = 0
-			return m, m.beginList()
+			m.after = nil
+			m.prevCursors = nil
+			return m, m.beginList(nil)
 		}
 		var cmd tea.Cmd
 		m.filterInput, cmd = m.filterInput.Update(key)
@@ -206,7 +218,9 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.mode = modeList
 			m.err = nil
 			m.cursor = m.listCursor
+			m.after = m.listAfter
 			m.filter = m.listFilter
+			m.prevCursors = append([]string(nil), m.listPrev...)
 			return m, nil
 		}
 		return m, navigation.Navigate(navigation.Deployments)
@@ -229,23 +243,51 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 func (m Model) updateList(action keyAction) (Model, tea.Cmd) {
 	switch action {
 	case keyActionMoveUp:
-		m.cursor = clampCursor(m.cursor-1, len(m.items))
+		m.cursor = clampCursor(m.cursor-1, len(m.page.Items))
 	case keyActionMoveDown:
-		m.cursor = clampCursor(m.cursor+1, len(m.items))
+		m.cursor = clampCursor(m.cursor+1, len(m.page.Items))
 	case keyActionConfirm:
-		if len(m.items) == 0 {
+		if len(m.page.Items) == 0 {
 			return m, nil
 		}
 		m.listCursor = m.cursor
+		m.listAfter = m.after
 		m.listFilter = m.filter
-		m.detailID = m.items[m.cursor].ID
+		m.listPrev = append([]string(nil), m.prevCursors...)
+		m.detailID = m.page.Items[m.cursor].ID
 		return m, m.beginDetail(m.detailID)
 	case keyActionRefresh:
-		return m, m.beginList()
+		return m, m.beginList(m.after)
 	case keyActionFilter:
 		m.mode = modeFilter
 		m.filterInput.SetValue(m.filter)
 		m.filterInput.Focus()
+	case keyActionNextPage:
+		if !m.page.HasNext || m.page.EndCursor == "" {
+			return m, nil
+		}
+		if m.after != nil {
+			m.prevCursors = append(m.prevCursors, *m.after)
+		} else {
+			m.prevCursors = append(m.prevCursors, "")
+		}
+		cursor := m.page.EndCursor
+		m.after = &cursor
+		m.cursor = 0
+		return m, m.beginList(m.after)
+	case keyActionPrevPage:
+		if len(m.prevCursors) == 0 {
+			return m, nil
+		}
+		previous := m.prevCursors[len(m.prevCursors)-1]
+		m.prevCursors = m.prevCursors[:len(m.prevCursors)-1]
+		if previous == "" {
+			m.after = nil
+		} else {
+			m.after = &previous
+		}
+		m.cursor = 0
+		return m, m.beginList(m.after)
 	}
 	return m, nil
 }
