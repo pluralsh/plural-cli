@@ -4,6 +4,7 @@ package mocks
 
 import (
 	client "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural-cli/pkg/console"
 
 	mock "github.com/stretchr/testify/mock"
 
@@ -334,6 +335,36 @@ func (_m *ConsoleClient) CreatePullRequest(id string, branch *string, context *s
 
 	if rf, ok := ret.Get(1).(func(string, *string, *string) error); ok {
 		r1 = rf(id, branch, context)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// CreateQueuedPrompt provides a mock function with given fields: jobID, prompt, dequeueAt
+func (_m *ConsoleClient) CreateQueuedPrompt(jobID string, prompt string, dequeueAt time.Time) (*client.QueuedPromptFragment, error) {
+	ret := _m.Called(jobID, prompt, dequeueAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateQueuedPrompt")
+	}
+
+	var r0 *client.QueuedPromptFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, string, time.Time) (*client.QueuedPromptFragment, error)); ok {
+		return rf(jobID, prompt, dequeueAt)
+	}
+	if rf, ok := ret.Get(0).(func(string, string, time.Time) *client.QueuedPromptFragment); ok {
+		r0 = rf(jobID, prompt, dequeueAt)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.QueuedPromptFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, string, time.Time) error); ok {
+		r1 = rf(jobID, prompt, dequeueAt)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1081,6 +1112,36 @@ func (_m *ConsoleClient) GetUser(email string) (*client.UserFragment, error) {
 	return r0, r1
 }
 
+// GetWorkbench provides a mock function with given fields: id
+func (_m *ConsoleClient) GetWorkbench(id string) (*client.WorkbenchFragment, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetWorkbench")
+	}
+
+	var r0 *client.WorkbenchFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*client.WorkbenchFragment, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *client.WorkbenchFragment); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.WorkbenchFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // IsClusterRegistrationComplete provides a mock function with given fields: machineID
 func (_m *ConsoleClient) IsClusterRegistrationComplete(machineID string) (bool, *client.ClusterRegistrationFragment) {
 	ret := _m.Called(machineID)
@@ -1261,66 +1322,6 @@ func (_m *ConsoleClient) ListNotificationSinks(after *string, first *int64) (*cl
 	return r0, r1
 }
 
-// ListProjects provides a mock function with no fields
-func (_m *ConsoleClient) ListProjects() ([]*client.ProjectFragment, error) {
-	ret := _m.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for ListProjects")
-	}
-
-	var r0 []*client.ProjectFragment
-	var r1 error
-	if rf, ok := ret.Get(0).(func() ([]*client.ProjectFragment, error)); ok {
-		return rf()
-	}
-	if rf, ok := ret.Get(0).(func() []*client.ProjectFragment); ok {
-		r0 = rf()
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]*client.ProjectFragment)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func() error); ok {
-		r1 = rf()
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// ListProviders provides a mock function with no fields
-func (_m *ConsoleClient) ListProviders() (*client.ListProviders, error) {
-	ret := _m.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for ListProviders")
-	}
-
-	var r0 *client.ListProviders
-	var r1 error
-	if rf, ok := ret.Get(0).(func() (*client.ListProviders, error)); ok {
-		return rf()
-	}
-	if rf, ok := ret.Get(0).(func() *client.ListProviders); ok {
-		r0 = rf()
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*client.ListProviders)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func() error); ok {
-		r1 = rf()
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
 // ListPipelines provides a mock function with no fields
 func (_m *ConsoleClient) ListPipelines() (*client.GetPipelines, error) {
 	ret := _m.Called()
@@ -1369,6 +1370,66 @@ func (_m *ConsoleClient) ListPrAutomations() (*client.ListPrAutomations, error) 
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*client.ListPrAutomations)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func() error); ok {
+		r1 = rf()
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListProjects provides a mock function with no fields
+func (_m *ConsoleClient) ListProjects() ([]*client.ProjectFragment, error) {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListProjects")
+	}
+
+	var r0 []*client.ProjectFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func() ([]*client.ProjectFragment, error)); ok {
+		return rf()
+	}
+	if rf, ok := ret.Get(0).(func() []*client.ProjectFragment); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*client.ProjectFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func() error); ok {
+		r1 = rf()
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListProviders provides a mock function with no fields
+func (_m *ConsoleClient) ListProviders() (*client.ListProviders, error) {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListProviders")
+	}
+
+	var r0 *client.ListProviders
+	var r1 error
+	if rf, ok := ret.Get(0).(func() (*client.ListProviders, error)); ok {
+		return rf()
+	}
+	if rf, ok := ret.Get(0).(func() *client.ListProviders); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.ListProviders)
 		}
 	}
 
@@ -1464,6 +1525,66 @@ func (_m *ConsoleClient) ListStacks() (*client.ListInfrastructureStacks, error) 
 
 	if rf, ok := ret.Get(1).(func() error); ok {
 		r1 = rf()
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListWorkbenchJobs provides a mock function with given fields: workbenchID, page, perPage
+func (_m *ConsoleClient) ListWorkbenchJobs(workbenchID string, page int, perPage int) ([]console.WorkbenchJob, error) {
+	ret := _m.Called(workbenchID, page, perPage)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListWorkbenchJobs")
+	}
+
+	var r0 []console.WorkbenchJob
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int, int) ([]console.WorkbenchJob, error)); ok {
+		return rf(workbenchID, page, perPage)
+	}
+	if rf, ok := ret.Get(0).(func(string, int, int) []console.WorkbenchJob); ok {
+		r0 = rf(workbenchID, page, perPage)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]console.WorkbenchJob)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int, int) error); ok {
+		r1 = rf(workbenchID, page, perPage)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListWorkbenches provides a mock function with given fields: after, first, query
+func (_m *ConsoleClient) ListWorkbenches(after *string, first *int64, query *string) (*client.ListWorkbenches_Workbenches, error) {
+	ret := _m.Called(after, first, query)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListWorkbenches")
+	}
+
+	var r0 *client.ListWorkbenches_Workbenches
+	var r1 error
+	if rf, ok := ret.Get(0).(func(*string, *int64, *string) (*client.ListWorkbenches_Workbenches, error)); ok {
+		return rf(after, first, query)
+	}
+	if rf, ok := ret.Get(0).(func(*string, *int64, *string) *client.ListWorkbenches_Workbenches); ok {
+		r0 = rf(after, first, query)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.ListWorkbenches_Workbenches)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(*string, *int64, *string) error); ok {
+		r1 = rf(after, first, query)
 	} else {
 		r1 = ret.Error(1)
 	}
