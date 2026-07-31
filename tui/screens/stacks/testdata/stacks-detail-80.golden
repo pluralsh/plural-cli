@@ -1,7 +1,7 @@
   Plural  Stacks · gke-demo                                          TERRAFORM
   ────────────────────────────────────────────────────────────────────────────
 
-  ╭─ › Summary ──────────────────────────────────────────────────────────────╮
+  ╭─ Summary ────────────────────────────────────────────────────────────────╮
   │ Name         gke-demo                                                    │
   │ Type         TERRAFORM                                                   │
   │ Project      acme                                                        │
@@ -11,14 +11,14 @@
   │ Git          main · terraform                                            │
   │ Workdir      gke-cluster                                                 │
   │ State        true                                                        │
-  │ Version      1.8.2                                                       │
-  │ ID           s1                                                          │
-  │ Env          TF_VAR_cluster                                              │
-  │ Outputs      cluster_name, token (secret)                                │
+  │ …                                                                        │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  ╭─ › Actions ──────────────────────────────────────────────────────────────╮
+  │ › g  Gen-backend  write _override.tf · terraform backend                 │
+  │                                                                          │
   │                                                                          │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
 
-
-
-  r refresh · esc list · ctrl+c quit
+  ↑/↓ · enter · g · r · esc

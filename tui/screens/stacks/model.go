@@ -1,8 +1,9 @@
-// Package stacks implements the read-only Console infrastructure stacks browser.
+// Package stacks implements the Console infrastructure stacks browser and actions.
 package stacks
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
@@ -20,6 +21,10 @@ const (
 	modeList mode = iota
 	modeDetail
 	modeFilter
+	modeGenBackendForm
+	modeReview
+	modeOperating
+	modeResult
 )
 
 type keyAction uint8
@@ -60,6 +65,11 @@ func actionForKeystroke(keystroke string) keyAction {
 	return keyActionNone
 }
 
+type formField struct {
+	label string
+	key   string
+}
+
 type initMsg struct{}
 type listedMsg struct {
 	page    stacksbridge.Page
@@ -69,6 +79,11 @@ type listedMsg struct {
 type detailMsg struct {
 	detail  stacksbridge.Detail
 	err     error
+	request uint64
+}
+type opDoneMsg struct {
+	err     error
+	result  stacksbridge.GenBackendResult
 	request uint64
 }
 
@@ -90,26 +105,38 @@ type Model struct {
 	after       *string
 	prevCursors []string
 
-	detail     stacksbridge.Detail
-	detailID   string
-	listCursor int
-	listAfter  *string
-	listFilter string
-	listPrev   []string
+	detail       stacksbridge.Detail
+	detailID     string
+	listCursor   int
+	listAfter    *string
+	listFilter   string
+	listPrev     []string
+	actionCursor int
+
+	formInput  textinput.Model
+	formFields []formField
+	formIndex  int
+	formValues map[string]string
+
+	pending pendingOp
+	opLog   []string
+	result  string
 }
 
 func New(ctx context.Context, loader stacksbridge.Loader, t theme.Theme) Model {
 	input := textinput.New()
 	input.Prompt = "› "
 	input.Placeholder = "filter stacks"
-	input.CharLimit = 128
+	input.CharLimit = 256
 	styles := textinput.DefaultDarkStyles()
 	styles.Focused.Text = t.Body
 	styles.Focused.Prompt = t.Title
 	styles.Focused.Placeholder = t.Muted
 	styles.Blurred = styles.Focused
 	input.SetStyles(styles)
-	return Model{ctx: ctx, loader: loader, theme: t, loading: loader != nil, filterInput: input, mode: modeList}
+	form := input
+	form.Placeholder = ""
+	return Model{ctx: ctx, loader: loader, theme: t, loading: loader != nil, filterInput: input, formInput: form, mode: modeList}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -138,6 +165,25 @@ func (m *Model) beginDetail(id string) tea.Cmd {
 	return func() tea.Msg {
 		detail, err := loader.Get(ctx, id)
 		return detailMsg{detail: detail, err: err, request: request}
+	}
+}
+
+func (m *Model) beginPending() tea.Cmd {
+	m.mode = modeOperating
+	m.loading = true
+	m.err = nil
+	m.opLog = []string{"starting…"}
+	m.request++
+	request := m.request
+	loader := m.loader
+	ctx := m.ctx
+	op := m.pending
+	return func() tea.Msg {
+		if op.backend == nil {
+			return opDoneMsg{err: fmt.Errorf("missing gen-backend input"), request: request}
+		}
+		result, err := loader.GenBackend(ctx, *op.backend)
+		return opDoneMsg{err: err, result: result, request: request}
 	}
 }
 
@@ -179,14 +225,36 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if msg.err == nil {
 			m.detail = msg.detail
 			m.mode = modeDetail
+			m.actionCursor = 0
 		}
+		return m, nil
+	case opDoneMsg:
+		if msg.request != m.request {
+			return m, nil
+		}
+		m.loading = false
+		m.mode = modeResult
+		if msg.err != nil {
+			m.result = "failed"
+			m.err = msg.err
+			m.opLog = []string{msg.err.Error()}
+			return m, nil
+		}
+		m.result = "ok"
+		m.err = nil
+		m.opLog = formatResult(msg.result)
 		return m, nil
 	case tea.KeyPressMsg:
 		return m.updateKey(msg)
 	}
-	if m.mode == modeFilter {
+	switch m.mode {
+	case modeFilter:
 		var cmd tea.Cmd
 		m.filterInput, cmd = m.filterInput.Update(msg)
+		return m, cmd
+	case modeGenBackendForm:
+		var cmd tea.Cmd
+		m.formInput, cmd = m.formInput.Update(msg)
 		return m, cmd
 	}
 	return m, nil
@@ -194,35 +262,26 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 	action := actionForKeystroke(key.Keystroke())
-	if m.mode == modeFilter {
-		switch action {
-		case keyActionBack:
-			m.mode = modeList
-			m.filterInput.Blur()
-			return m, nil
-		case keyActionConfirm:
-			m.filter = strings.TrimSpace(m.filterInput.Value())
-			m.filterInput.Blur()
-			m.mode = modeList
-			m.cursor = 0
-			m.after = nil
-			m.prevCursors = nil
-			return m, m.beginList(nil)
-		}
-		var cmd tea.Cmd
-		m.filterInput, cmd = m.filterInput.Update(key)
-		return m, cmd
+	text := key.Text
+	if text == "" && key.Code > 0 && key.Code < 128 {
+		text = string(rune(key.Code))
+	}
+
+	switch m.mode {
+	case modeFilter:
+		return m.updateFilter(action, key)
+	case modeGenBackendForm:
+		return m.updateForm(action, key)
+	case modeReview:
+		return m.updateReview(action)
+	case modeResult:
+		return m.updateResult(action)
+	case modeOperating:
+		return m, nil
+	case modeDetail:
+		return m.updateDetail(action, text)
 	}
 	if action == keyActionBack {
-		if m.mode == modeDetail {
-			m.mode = modeList
-			m.err = nil
-			m.cursor = m.listCursor
-			m.after = m.listAfter
-			m.filter = m.listFilter
-			m.prevCursors = append([]string(nil), m.listPrev...)
-			return m, nil
-		}
 		return m, navigation.Navigate(navigation.Deployments)
 	}
 	if m.loading {
@@ -231,13 +290,192 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 	if m.needsAuth && action == keyActionConnectConsole {
 		return m, navigation.Navigate(navigation.Access)
 	}
-	if m.mode == modeDetail {
-		if action == keyActionRefresh && m.detailID != "" {
-			return m, m.beginDetail(m.detailID)
+	return m.updateList(action)
+}
+
+func (m Model) updateFilter(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
+	switch action {
+	case keyActionBack:
+		m.mode = modeList
+		m.filterInput.Blur()
+		return m, nil
+	case keyActionConfirm:
+		m.filter = strings.TrimSpace(m.filterInput.Value())
+		m.filterInput.Blur()
+		m.mode = modeList
+		m.cursor = 0
+		m.after = nil
+		m.prevCursors = nil
+		return m, m.beginList(nil)
+	}
+	var cmd tea.Cmd
+	m.filterInput, cmd = m.filterInput.Update(key)
+	return m, cmd
+}
+
+func (m Model) updateDetail(action keyAction, text string) (Model, tea.Cmd) {
+	if action == keyActionBack {
+		m.mode = modeList
+		m.err = nil
+		m.cursor = m.listCursor
+		m.after = m.listAfter
+		m.filter = m.listFilter
+		m.prevCursors = append([]string(nil), m.listPrev...)
+		return m, nil
+	}
+	if m.loading {
+		return m, nil
+	}
+	if action == keyActionRefresh && m.detailID != "" {
+		return m, m.beginDetail(m.detailID)
+	}
+	actions := detailActions()
+	for i, a := range actions {
+		if text == a.shortcut {
+			m.actionCursor = i
+			return m.openAction(a)
+		}
+	}
+	switch action {
+	case keyActionMoveUp:
+		m.actionCursor = clampCursor(m.actionCursor-1, len(actions))
+	case keyActionMoveDown:
+		m.actionCursor = clampCursor(m.actionCursor+1, len(actions))
+	case keyActionConfirm:
+		return m.openAction(actions[m.actionCursor])
+	}
+	return m, nil
+}
+
+func (m Model) openAction(a detailAction) (Model, tea.Cmd) {
+	if a.kind == actionGenBackend {
+		return m.beginGenBackendForm(), nil
+	}
+	return m, nil
+}
+
+func (m Model) beginGenBackendForm() Model {
+	m.mode = modeGenBackendForm
+	m.formFields = []formField{
+		{label: "Directory", key: "dir"},
+		{label: "Address", key: "address"},
+		{label: "Lock address", key: "lock"},
+		{label: "Unlock address", key: "unlock"},
+	}
+	m.formIndex = 0
+	m.formValues = map[string]string{"dir": "."}
+	m.formInput.SetValue(".")
+	m.formInput.Placeholder = "path for _override.tf"
+	m.formInput.Focus()
+	m.err = nil
+	return m
+}
+
+func (m Model) updateForm(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
+	switch action {
+	case keyActionBack:
+		m.formInput.Blur()
+		m.mode = modeDetail
+		m.err = nil
+		return m, nil
+	case keyActionConfirm:
+		m.saveFormField()
+		if m.formIndex < len(m.formFields)-1 {
+			m.formIndex++
+			m.loadFormField()
+			return m, nil
+		}
+		return m.submitForm()
+	case keyActionMoveDown:
+		m.saveFormField()
+		if m.formIndex < len(m.formFields)-1 {
+			m.formIndex++
+			m.loadFormField()
+		}
+		return m, nil
+	case keyActionMoveUp:
+		m.saveFormField()
+		if m.formIndex > 0 {
+			m.formIndex--
+			m.loadFormField()
 		}
 		return m, nil
 	}
-	return m.updateList(action)
+	var cmd tea.Cmd
+	m.formInput, cmd = m.formInput.Update(key)
+	return m, cmd
+}
+
+func (m *Model) saveFormField() {
+	if m.formValues == nil {
+		m.formValues = map[string]string{}
+	}
+	if m.formIndex >= 0 && m.formIndex < len(m.formFields) {
+		m.formValues[m.formFields[m.formIndex].key] = strings.TrimSpace(m.formInput.Value())
+	}
+}
+
+func (m *Model) loadFormField() {
+	if m.formIndex < 0 || m.formIndex >= len(m.formFields) {
+		return
+	}
+	field := m.formFields[m.formIndex]
+	m.formInput.SetValue(m.formValues[field.key])
+	switch field.key {
+	case "dir":
+		m.formInput.Placeholder = "defaults to ."
+	case "address":
+		m.formInput.Placeholder = "optional · from Console runs if empty"
+	case "lock":
+		m.formInput.Placeholder = "optional lock URL"
+	case "unlock":
+		m.formInput.Placeholder = "optional unlock URL"
+	default:
+		m.formInput.Placeholder = field.label
+	}
+	m.formInput.Focus()
+}
+
+func (m Model) submitForm() (Model, tea.Cmd) {
+	m.formInput.Blur()
+	input := stacksbridge.GenBackendInput{
+		StackID:       m.detail.ID,
+		Dir:           loCoalesce(m.formValues["dir"], "."),
+		Address:       m.formValues["address"],
+		LockAddress:   m.formValues["lock"],
+		UnlockAddress: m.formValues["unlock"],
+	}
+	m.pending = m.genBackendPlan(input)
+	m.mode = modeReview
+	m.err = nil
+	return m, nil
+}
+
+func (m Model) updateReview(action keyAction) (Model, tea.Cmd) {
+	switch action {
+	case keyActionBack:
+		m.mode = modeDetail
+		return m, nil
+	case keyActionConfirm:
+		return m, m.beginPending()
+	}
+	return m, nil
+}
+
+func (m Model) updateResult(action keyAction) (Model, tea.Cmd) {
+	switch action {
+	case keyActionBack:
+		m.mode = modeDetail
+		return m, nil
+	case keyActionConfirm:
+		if m.result == "failed" {
+			m.mode = modeReview
+			return m, nil
+		}
+		m.mode = modeDetail
+		return m, nil
+	}
+	return m, nil
 }
 
 func (m Model) updateList(action keyAction) (Model, tea.Cmd) {

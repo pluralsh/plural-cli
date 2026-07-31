@@ -1,4 +1,4 @@
-// Package stacks exposes read-only Console infrastructure stack list/get
+// Package stacks exposes Console infrastructure stack list/get/gen-backend
 // use cases to presentation layers without importing TUI code.
 package stacks
 
@@ -56,30 +56,22 @@ type Page struct {
 	TotalShown int
 }
 
-// Loader is the narrow contract consumed by the Stacks screen.
-type Loader interface {
-	List(ctx context.Context, after *string, query string) (Page, error)
-	Get(ctx context.Context, id string) (Detail, error)
-}
-
 // ConsoleResolver supplies the active Console URL and token.
 type ConsoleResolver interface {
 	ActiveConsole(ctx context.Context) (url, token string, err error)
 }
 
-// API is the Console surface required by this package.
-type API interface {
-	ListStacks() (*gqlclient.ListInfrastructureStacks, error)
-	GetStack(id string) (*gqlclient.InfrastructureStackFragment, error)
-}
-
 // ClientFactory builds a Console API for an authenticated endpoint.
 type ClientFactory func(token, url string) (API, error)
+
+// ActorFunc resolves the Plural App email used as terraform backend username.
+type ActorFunc func() (string, error)
 
 // Service implements Loader against Console GraphQL.
 type Service struct {
 	resolve   ConsoleResolver
 	newClient ClientFactory
+	actor     ActorFunc
 	pageSize  int64
 }
 
