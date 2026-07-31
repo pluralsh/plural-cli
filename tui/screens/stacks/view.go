@@ -20,18 +20,24 @@ func (m Model) View(width, height int) string {
 	if m.mode == modeDetail && m.detail.Name != "" {
 		title = "Stacks · " + m.detail.Name
 	}
+	if m.mode == modeReview || m.mode == modeOperating || m.mode == modeResult {
+		title = m.pending.title
+		if title == "" {
+			title = "Stacks"
+		}
+	}
 	body, help := m.bodyAndHelp(contentWidth)
 	return page.Render(m.theme, width, height, title, m.headerStatus(), body, help)
 }
 
 func (m Model) headerStatus() string {
-	if m.loading {
+	if m.loading || m.mode == modeOperating {
 		return m.theme.Warning.Render("◌ loading")
 	}
 	if m.needsAuth {
 		return m.theme.Warning.Render("○ connect Console")
 	}
-	if m.err != nil {
+	if m.err != nil && m.mode != modeGenBackendForm {
 		return m.theme.Danger.Render("✗ load failed")
 	}
 	switch m.mode {
@@ -42,6 +48,13 @@ func (m Model) headerStatus() string {
 			return m.theme.Muted.Render(fmt.Sprintf("%d matching", len(m.page.Items)))
 		}
 		return m.theme.Success.Render(fmt.Sprintf("%d stacks", len(m.page.Items)))
+	case modeReview:
+		return m.theme.Warning.Render("review")
+	case modeResult:
+		if m.result == "failed" {
+			return m.theme.Danger.Render("failed")
+		}
+		return m.theme.Success.Render("done")
 	default:
 		return m.theme.Muted.Render("stacks")
 	}
@@ -65,15 +78,64 @@ func (m Model) bodyAndHelp(width int) (string, string) {
 		}
 		return page.Panel(m.theme, "Console required", lines, width, 8, true), "c connect · esc back · ctrl+c quit"
 	}
-	if m.mode == modeDetail {
-		help := "r refresh · esc list · ctrl+c quit"
-		return page.Panel(m.theme, "Summary", m.detailLines(), width, 16, true), help
+	switch m.mode {
+	case modeReview:
+		lines := append([]string{}, m.pending.lines...)
+		lines = append(lines, "", m.theme.Muted.Render("Equivalent CLI"), "  "+m.pending.cli)
+		return page.Panel(m.theme, "Plan (immutable)", lines, width, 14, true), "enter confirm · esc back"
+	case modeOperating:
+		lines := []string{m.theme.Warning.Render("● Running…"), ""}
+		lines = append(lines, m.opLog...)
+		return page.Panel(m.theme, "Operation", lines, width, 10, true), "ctrl+c quit"
+	case modeResult:
+		head := m.theme.Success.Render("✓ Success")
+		help := "enter detail · esc detail"
+		if m.result == "failed" {
+			head = m.theme.Danger.Render("✗ Failed")
+			help = "enter retry review · esc detail"
+		}
+		lines := []string{head, ""}
+		lines = append(lines, m.opLog...)
+		return page.Panel(m.theme, "Result", lines, width, 12, true), help
+	case modeGenBackendForm:
+		return m.formView(width)
+	case modeDetail:
+		summary := page.Panel(m.theme, "Summary", m.detailLines(), width, 12, false)
+		actions := page.Panel(m.theme, "Actions", m.actionLines(width), width, 5, true)
+		help := "↑/↓ actions · enter · g · r refresh · esc list"
+		if width < 100 {
+			help = "↑/↓ · enter · g · r · esc"
+		}
+		return summary + "\n\n" + actions, help
+	default:
+		help := "↑/↓ select · enter open · / filter · n/p page · r refresh · esc back"
+		if width < 100 {
+			help = "↑/↓ · enter · / · n/p page · esc back"
+		}
+		return page.Panel(m.theme, m.listTitle(), m.listLines(width), width, 14, true), help
 	}
-	help := "↑/↓ select · enter open · / filter · n/p page · r refresh · esc back"
-	if width < 100 {
-		help = "↑/↓ · enter · / · n/p page · esc back"
+}
+
+func (m Model) formView(width int) (string, string) {
+	lines := []string{
+		"Stack  " + m.detail.Name,
+		"",
 	}
-	return page.Panel(m.theme, m.listTitle(), m.listLines(width), width, 14, true), help
+	for i, field := range m.formFields {
+		cursor := "  "
+		if i == m.formIndex {
+			cursor = "› "
+			lines = append(lines, cursor+field.label)
+			lines = append(lines, "  "+m.formInput.View())
+			continue
+		}
+		val := loCoalesce(m.formValues[field.key], "—")
+		lines = append(lines, cursor+field.label+"  "+m.theme.Muted.Render(truncate(val, max(8, width-20))))
+	}
+	if m.err != nil {
+		lines = append(lines, "", m.theme.Danger.Render(m.err.Error()))
+	}
+	return page.Panel(m.theme, "Generate backend", lines, width, 14, true), "↑/↓ fields · enter next/review · esc cancel"
 }
 
 func (m Model) listTitle() string {
@@ -126,6 +188,20 @@ func (m Model) listLines(width int) []string {
 			pager += " · n next"
 		}
 		lines = append(lines, "", m.theme.Muted.Render(pager))
+	}
+	return lines
+}
+
+func (m Model) actionLines(width int) []string {
+	actions := detailActions()
+	lines := make([]string, 0, len(actions))
+	for i, a := range actions {
+		cursor := "  "
+		if i == m.actionCursor {
+			cursor = "› "
+		}
+		row := cursor + a.shortcut + "  " + pad(a.title, 12) + " " + a.blurb
+		lines = append(lines, ansi.Truncate(row, max(1, width-2), "…"))
 	}
 	return lines
 }
@@ -208,6 +284,13 @@ func pad(value string, width int) string {
 		return value
 	}
 	return value + strings.Repeat(" ", width-lipgloss.Width(value))
+}
+
+func truncate(v string, n int) string {
+	if len(v) <= n {
+		return v
+	}
+	return v[:n-1] + "…"
 }
 
 func loCoalesce(values ...string) string {
