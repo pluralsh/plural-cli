@@ -77,7 +77,7 @@ func (c *Context) pruneCloud() error {
 func pruneState(dir string, byok bool) error {
 	cmd := exec.Command("terraform", "state", "list")
 	cmd.Dir = dir
-	cmd.Stderr = os.Stderr
+	_, cmd.Stderr = commandOutput()
 	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("listing bootstrap state: %w", err)
