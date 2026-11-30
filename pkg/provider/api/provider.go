@@ -16,6 +16,7 @@ type Provider interface {
 	CreateBucket() error
 	Context() map[string]interface{}
 	Preflights() []*preflights.Preflight
+	QuotaPreflights() []*preflights.Preflight
 	Permissions() (permissions.Checker, error)
 	Flush() error
 }

@@ -175,6 +175,10 @@ func (in *Provider) Preflights() []*preflights.Preflight {
 	}
 }
 
+func (in *Provider) QuotaPreflights() []*preflights.Preflight {
+	return nil
+}
+
 func (in *Provider) Permissions() (permissions.Checker, error) {
 	projectID, err := in.project()
 	if err != nil {

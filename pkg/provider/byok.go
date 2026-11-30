@@ -227,6 +227,10 @@ func (b *ByokProvider) Preflights() []*preflights.Preflight {
 	}
 }
 
+func (b *ByokProvider) QuotaPreflights() []*preflights.Preflight {
+	return nil
+}
+
 func (b *ByokProvider) Permissions() (permissions.Checker, error) {
 	return permissions.NullChecker(), nil
 }

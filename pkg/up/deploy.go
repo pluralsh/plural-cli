@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
+	"github.com/AlecAivazis/survey/v2"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
 	"github.com/pluralsh/plural-cli/pkg/kubernetes"
+	"github.com/pluralsh/plural-cli/pkg/provider"
 
 	"github.com/pluralsh/plural-cli/pkg/utils"
 )
@@ -66,6 +69,10 @@ func (c *Context) Deploy(commit func() error) error {
 
 	if c.Provider.Name() == api.BYOK {
 		return c.deployBYOK(commit)
+	}
+
+	if err := c.runQuotaPreflights(); err != nil {
+		return err
 	}
 
 	if err := c.Provider.CreateBucket(); err != nil {
@@ -147,6 +154,61 @@ func (c *Context) Deploy(commit func() error) error {
 	}
 
 	return c.Prune()
+}
+
+func (c *Context) runQuotaPreflights() error {
+	if c.ignorePreflights {
+		return nil
+	}
+
+	// Skip once the management terraform apply checkpoint has already succeeded.
+	if c.Manifest != nil && c.Manifest.Checkpoint != "" && priorities[c.Manifest.Checkpoint] >= priorities["init"] {
+		return nil
+	}
+
+	provider.SetCloudFlag(c.Cloud)
+
+	preflights := c.Provider.QuotaPreflights()
+	if len(preflights) == 0 {
+		return nil
+	}
+
+	cloudName := c.Provider.Name()
+	run := func() error {
+		var failed error
+		for _, preflight := range preflights {
+			if err := preflight.Validate(); err != nil && failed == nil {
+				failed = err
+			}
+		}
+		return failed
+	}
+
+	if err := run(); err == nil {
+		return nil
+	}
+
+	for {
+		utils.Highlight("\n%s quota limits must be raised before Terraform can safely proceed.\n", strings.ToUpper(cloudName))
+		if !confirmQuotaFix(fmt.Sprintf("Have the %s quota increases been approved and applied? Re-check quotas now?", strings.ToUpper(cloudName))) {
+			return fmt.Errorf("deployment cancelled because quota preflights failed")
+		}
+		if err := run(); err == nil {
+			utils.Success("Quota preflights are now satisfied\n")
+			return nil
+		}
+	}
+}
+
+func confirmQuotaFix(message string) bool {
+	if value, ok := os.LookupEnv("PLURAL_UP_AFFIRM_QUOTAS_FIXED"); ok {
+		return strings.EqualFold(value, "true") || value == "1"
+	}
+	result := true
+	if err := survey.AskOne(&survey.Confirm{Message: message, Default: true}, &result, survey.WithValidator(survey.Required)); err != nil {
+		return false
+	}
+	return result
 }
 
 func (c *Context) Destroy() error {
