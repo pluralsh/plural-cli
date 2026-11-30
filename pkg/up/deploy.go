@@ -156,6 +156,8 @@ func (c *Context) Deploy(commit func() error) error {
 	return c.Prune()
 }
 
+const maxQuotaPreflightRetries = 5
+
 func (c *Context) runQuotaPreflights() error {
 	if c.ignorePreflights {
 		return nil
@@ -163,6 +165,13 @@ func (c *Context) runQuotaPreflights() error {
 
 	// Skip once the management terraform apply checkpoint has already succeeded.
 	if c.Manifest != nil && c.Manifest.Checkpoint != "" && priorities[c.Manifest.Checkpoint] >= priorities["init"] {
+		return nil
+	}
+
+	// Skip on resume after a failed apply: local state means resources may already
+	// exist and re-requesting full quota headroom would false-fail.
+	if utils.Exists("./terraform/mgmt/terraform.tfstate") {
+		utils.Highlight("Skipping quota preflights; management terraform state already exists\n")
 		return nil
 	}
 
@@ -188,16 +197,19 @@ func (c *Context) runQuotaPreflights() error {
 		return nil
 	}
 
-	for {
+	var lastErr error
+	for attempt := 1; attempt <= maxQuotaPreflightRetries; attempt++ {
 		utils.Highlight("\n%s quota limits must be raised before Terraform can safely proceed.\n", strings.ToUpper(cloudName))
 		if !confirmQuotaFix(fmt.Sprintf("Have the %s quota increases been approved and applied? Re-check quotas now?", strings.ToUpper(cloudName))) {
 			return fmt.Errorf("deployment cancelled because quota preflights failed")
 		}
-		if err := run(); err == nil {
+		lastErr = run()
+		if lastErr == nil {
 			utils.Success("Quota preflights are now satisfied\n")
 			return nil
 		}
 	}
+	return fmt.Errorf("quota preflights still failing after %d retries: %w", maxQuotaPreflightRetries, lastErr)
 }
 
 func confirmQuotaFix(message string) bool {

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -173,5 +174,32 @@ func TestFormatQuotaNumber(t *testing.T) {
 	}
 	if formatQuotaNumber(150.0/1024) != "0.146" {
 		t.Fatalf("got %q", formatQuotaNumber(150.0/1024))
+	}
+}
+
+func TestAWSGlobalQuotaRegion(t *testing.T) {
+	if got := awsGlobalQuotaRegion("eu-central-1"); got != "us-east-1" {
+		t.Fatalf("got %q", got)
+	}
+	if got := awsGlobalQuotaRegion("us-gov-east-1"); got != "us-gov-west-1" {
+		t.Fatalf("got %q", got)
+	}
+	if got := awsGlobalQuotaRegion("cn-north-1"); got != "cn-northwest-1" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestBuildAWSQuotaDemandsSkipsS3WhenBucketExists(t *testing.T) {
+	demands := buildAWSQuotaDemands(awsQuotaUsage{stateBucketExists: true}, false)
+	for _, d := range demands {
+		if d.name == "S3 general purpose buckets" && d.requested != 0 {
+			t.Fatalf("expected S3 requested=0 when state bucket exists, got %v", d.requested)
+		}
+	}
+}
+
+func TestIsNoSuchResourceQuotaError(t *testing.T) {
+	if isNoSuchResourceQuotaError(fmt.Errorf("other")) {
+		t.Fatal("expected false for generic error")
 	}
 }

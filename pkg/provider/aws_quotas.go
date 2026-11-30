@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
+	sqtypes "github.com/aws/aws-sdk-go-v2/service/servicequotas/types"
 
 	"github.com/pluralsh/plural-cli/pkg/utils"
 )
@@ -34,7 +36,7 @@ type awsQuotaDemand struct {
 	requested float64
 	severity  quotaSeverity
 	guidance  string
-	// global quotas (IAM, S3 bucket count) are only exposed in us-east-1.
+	// global quotas (IAM, S3 bucket count) are only exposed in the partition's global region.
 	global bool
 	// knownLimit, when > 0, skips the Service Quotas API (e.g. IAM RolesQuota from GetAccountSummary).
 	knownLimit float64
@@ -52,7 +54,7 @@ func (awsProvider *AWSProvider) testQuotaAvailability() error {
 	}
 	cfg.Region = awsProvider.Region()
 
-	usage, err := collectAWSQuotaUsage(ctx, cfg)
+	usage, err := collectAWSQuotaUsage(ctx, cfg, cloudFlag, awsProvider.Bucket())
 	if err != nil {
 		return fmt.Errorf("unable to verify AWS quota usage: %w", err)
 	}
@@ -60,7 +62,7 @@ func (awsProvider *AWSProvider) testQuotaAvailability() error {
 	demands := buildAWSQuotaDemands(usage, cloudFlag)
 	regionalQuotas := servicequotas.NewFromConfig(cfg)
 	globalCfg := cfg.Copy()
-	globalCfg.Region = "us-east-1"
+	globalCfg.Region = awsGlobalQuotaRegion(awsProvider.Region())
 	globalQuotas := servicequotas.NewFromConfig(globalCfg)
 
 	var failures, warnings []string
@@ -99,6 +101,18 @@ func (awsProvider *AWSProvider) testQuotaAvailability() error {
 	return nil
 }
 
+// awsGlobalQuotaRegion returns the Service Quotas region used for partition-global services (IAM, S3).
+func awsGlobalQuotaRegion(region string) string {
+	switch {
+	case strings.HasPrefix(region, "us-gov-"):
+		return "us-gov-west-1"
+	case strings.HasPrefix(region, "cn-"):
+		return "cn-northwest-1"
+	default:
+		return "us-east-1"
+	}
+}
+
 func formatQuotaNumber(v float64) string {
 	if v == 0 || v >= 10 || v == float64(int64(v)) {
 		return fmt.Sprintf("%.0f", v)
@@ -133,6 +147,12 @@ func formatAWSQuotaMessage(demand awsQuotaDemand, quota float64, quotaName, regi
 // buildAWSQuotaDemands returns mgmt required checks and core-infra warning checks.
 // When cloud is true (Plural Cloud / --cloud), RDS and NLB demands are omitted.
 func buildAWSQuotaDemands(usage awsQuotaUsage, cloud bool) []awsQuotaDemand {
+	s3Requested := float64(1)
+	if usage.stateBucketExists {
+		// CreateBucket is idempotent; do not require another bucket slot on resume.
+		s3Requested = 0
+	}
+
 	demands := []awsQuotaDemand{
 		{
 			name: "EKS clusters", service: "eks", code: "L-1194D53C",
@@ -198,7 +218,7 @@ func buildAWSQuotaDemands(usage awsQuotaUsage, cloud bool) []awsQuotaDemand {
 		},
 		{
 			name: "S3 general purpose buckets", service: "s3", code: "L-DC2B2D3D",
-			usage: usage.s3Buckets, requested: 1, severity: severityRequired,
+			usage: usage.s3Buckets, requested: s3Requested, severity: severityRequired,
 			global:   true,
 			guidance: "Terraform state bucket created by the CLI before apply",
 		},
@@ -238,17 +258,49 @@ type awsQuotaUsage struct {
 	iamRoles             float64
 	iamRolesQuota        float64
 	s3Buckets            float64
+	stateBucketExists    bool
 	networkLoadBalancers float64
 }
 
-func collectAWSQuotaUsage(ctx context.Context, cfg aws.Config) (awsQuotaUsage, error) {
+func collectAWSQuotaUsage(ctx context.Context, cfg aws.Config, cloud bool, stateBucket string) (awsQuotaUsage, error) {
 	usage := awsQuotaUsage{}
 	ec2Client := ec2.NewFromConfig(cfg)
 
+	if err := collectEC2NetworkUsage(ctx, ec2Client, &usage); err != nil {
+		return usage, err
+	}
+	if err := collectEBSGP3Usage(ctx, ec2Client, &usage); err != nil {
+		return usage, err
+	}
+	if err := collectStandardVCPUUsage(ctx, ec2Client, &usage); err != nil {
+		return usage, err
+	}
+	if err := collectEKSUsage(ctx, cfg, &usage); err != nil {
+		return usage, err
+	}
+	if err := collectIAMUsage(ctx, cfg, &usage); err != nil {
+		return usage, err
+	}
+	if err := collectS3Usage(ctx, cfg, stateBucket, &usage); err != nil {
+		return usage, err
+	}
+	if cloud {
+		return usage, nil
+	}
+	if err := collectRDSUsage(ctx, cfg, &usage); err != nil {
+		return usage, err
+	}
+	if err := collectNLBUsage(ctx, cfg, &usage); err != nil {
+		return usage, err
+	}
+	return usage, nil
+}
+
+func collectEC2NetworkUsage(ctx context.Context, ec2Client *ec2.Client, usage *awsQuotaUsage) error {
 	for paginator := ec2.NewDescribeVpcsPaginator(ec2Client, &ec2.DescribeVpcsInput{}); paginator.HasMorePages(); {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
-			return usage, err
+			return err
 		}
 		usage.vpcs += float64(len(page.Vpcs))
 	}
@@ -257,7 +309,7 @@ func collectAWSQuotaUsage(ctx context.Context, cfg aws.Config) (awsQuotaUsage, e
 	for igwPaginator.HasMorePages() {
 		page, err := igwPaginator.NextPage(ctx)
 		if err != nil {
-			return usage, err
+			return err
 		}
 		usage.internetGateways += float64(len(page.InternetGateways))
 	}
@@ -267,7 +319,7 @@ func collectAWSQuotaUsage(ctx context.Context, cfg aws.Config) (awsQuotaUsage, e
 	for natPaginator.HasMorePages() {
 		page, err := natPaginator.NextPage(ctx)
 		if err != nil {
-			return usage, err
+			return err
 		}
 		for _, nat := range page.NatGateways {
 			if nat.State == ec2types.NatGatewayStateDeleted {
@@ -278,21 +330,24 @@ func collectAWSQuotaUsage(ctx context.Context, cfg aws.Config) (awsQuotaUsage, e
 			}
 		}
 	}
-	if err := fillNatGatewaysPerAZ(ctx, ec2Client, natSubnetIDs, &usage); err != nil {
-		return usage, err
+	if err := fillNatGatewaysPerAZ(ctx, ec2Client, natSubnetIDs, usage); err != nil {
+		return err
 	}
 
 	addresses, err := ec2Client.DescribeAddresses(ctx, &ec2.DescribeAddressesInput{})
 	if err != nil {
-		return usage, err
+		return err
 	}
 	usage.elasticIPs = float64(len(addresses.Addresses))
+	return nil
+}
 
+func collectEBSGP3Usage(ctx context.Context, ec2Client *ec2.Client, usage *awsQuotaUsage) error {
 	volumePaginator := ec2.NewDescribeVolumesPaginator(ec2Client, &ec2.DescribeVolumesInput{})
 	for volumePaginator.HasMorePages() {
 		page, err := volumePaginator.NextPage(ctx)
 		if err != nil {
-			return usage, err
+			return err
 		}
 		for _, volume := range page.Volumes {
 			if volume.State == ec2types.VolumeStateDeleted {
@@ -303,31 +358,32 @@ func collectAWSQuotaUsage(ctx context.Context, cfg aws.Config) (awsQuotaUsage, e
 			}
 		}
 	}
+	return nil
+}
 
-	if err := collectStandardVCPUUsage(ctx, ec2Client, &usage); err != nil {
-		return usage, err
-	}
-
+func collectEKSUsage(ctx context.Context, cfg aws.Config, usage *awsQuotaUsage) error {
 	eksClient := eks.NewFromConfig(cfg)
 	var eksNext *string
 	for {
 		out, err := eksClient.ListClusters(ctx, &eks.ListClustersInput{NextToken: eksNext})
 		if err != nil {
-			return usage, err
+			return err
 		}
 		usage.eksClusters += float64(len(out.Clusters))
 		eksNext = out.NextToken
 		if eksNext == nil {
-			break
+			return nil
 		}
 	}
+}
 
+func collectRDSUsage(ctx context.Context, cfg aws.Config, usage *awsQuotaUsage) error {
 	rdsClient := rds.NewFromConfig(cfg)
 	var rdsNext *string
 	for {
 		out, err := rdsClient.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{Marker: rdsNext})
 		if err != nil {
-			return usage, err
+			return err
 		}
 		for _, db := range out.DBInstances {
 			if db.DBInstanceStatus == nil || *db.DBInstanceStatus == "deleted" {
@@ -338,31 +394,46 @@ func collectAWSQuotaUsage(ctx context.Context, cfg aws.Config) (awsQuotaUsage, e
 		}
 		rdsNext = out.Marker
 		if rdsNext == nil {
-			break
+			return nil
 		}
 	}
+}
 
+func collectIAMUsage(ctx context.Context, cfg aws.Config, usage *awsQuotaUsage) error {
 	iamClient := iam.NewFromConfig(cfg)
 	summary, err := iamClient.GetAccountSummary(ctx, &iam.GetAccountSummaryInput{})
 	if err != nil {
-		return usage, err
+		return err
 	}
 	usage.iamRoles = float64(summary.SummaryMap["Roles"])
 	usage.iamRolesQuota = float64(summary.SummaryMap["RolesQuota"])
+	return nil
+}
 
+func collectS3Usage(ctx context.Context, cfg aws.Config, stateBucket string, usage *awsQuotaUsage) error {
 	s3Client := s3.NewFromConfig(cfg)
 	buckets, err := s3Client.ListBuckets(ctx, &s3.ListBucketsInput{})
 	if err != nil {
-		return usage, err
+		return err
 	}
 	usage.s3Buckets = float64(len(buckets.Buckets))
+	if stateBucket == "" {
+		return nil
+	}
+	_, err = s3Client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(stateBucket)})
+	if err == nil {
+		usage.stateBucketExists = true
+	}
+	return nil
+}
 
+func collectNLBUsage(ctx context.Context, cfg aws.Config, usage *awsQuotaUsage) error {
 	elbClient := elbv2.NewFromConfig(cfg)
 	var elbNext *string
 	for {
 		out, err := elbClient.DescribeLoadBalancers(ctx, &elbv2.DescribeLoadBalancersInput{Marker: elbNext})
 		if err != nil {
-			return usage, err
+			return err
 		}
 		for _, lb := range out.LoadBalancers {
 			if lb.Type == elbv2types.LoadBalancerTypeEnumNetwork {
@@ -371,11 +442,9 @@ func collectAWSQuotaUsage(ctx context.Context, cfg aws.Config) (awsQuotaUsage, e
 		}
 		elbNext = out.NextMarker
 		if elbNext == nil {
-			break
+			return nil
 		}
 	}
-
-	return usage, nil
 }
 
 func fillNatGatewaysPerAZ(ctx context.Context, ec2Client *ec2.Client, subnetIDs []string, usage *awsQuotaUsage) error {
@@ -449,6 +518,10 @@ func collectStandardVCPUUsage(ctx context.Context, ec2Client *ec2.Client, usage 
 		for _, reservation := range page.Reservations {
 			for _, instance := range reservation.Instances {
 				if instance.InstanceType == "" {
+					continue
+				}
+				// Spot capacity uses a separate quota; do not count it against on-demand L-1216C47A.
+				if instance.InstanceLifecycle == ec2types.InstanceLifecycleTypeSpot {
 					continue
 				}
 				name := string(instance.InstanceType)
@@ -529,6 +602,11 @@ func resolveAWSQuota(ctx context.Context, regional, global *servicequotas.Client
 	return lookupAWSQuota(ctx, client, demand.service, demand.code)
 }
 
+func isNoSuchResourceQuotaError(err error) bool {
+	var nsr *sqtypes.NoSuchResourceException
+	return errors.As(err, &nsr)
+}
+
 func lookupAWSQuota(ctx context.Context, client *servicequotas.Client, service, code string) (float64, string, error) {
 	if code == "" {
 		return 0, "", fmt.Errorf("quota code required for service %s", service)
@@ -538,7 +616,11 @@ func lookupAWSQuota(ctx context.Context, client *servicequotas.Client, service, 
 		QuotaCode:   aws.String(code),
 	})
 	if err != nil {
-		// Fall back to the default quota when the account has never requested an increase.
+		// Only fall back when the account has no applied quota value yet.
+		// Other errors (permissions, throttling) must not hide an approved increase.
+		if !isNoSuchResourceQuotaError(err) {
+			return 0, "", err
+		}
 		def, defErr := client.GetAWSDefaultServiceQuota(ctx, &servicequotas.GetAWSDefaultServiceQuotaInput{
 			ServiceCode: aws.String(service),
 			QuotaCode:   aws.String(code),
