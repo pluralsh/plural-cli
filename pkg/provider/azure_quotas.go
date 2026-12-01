@@ -400,7 +400,7 @@ type armUsageList struct {
 }
 
 func collectAzureProviderUsages(ctx context.Context, cred azcore.TokenCredential, subscriptionID, provider, region, apiVersion string, entries map[string]azureUsageEntry) error {
-	client, err := arm.NewClient("plural.azure.usages", "1.0.0", cred, nil)
+	client, err := arm.NewClient("plural.azure.usages", "v1.0.0", cred, nil)
 	if err != nil {
 		return err
 	}
