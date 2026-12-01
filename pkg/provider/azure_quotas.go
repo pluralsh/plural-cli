@@ -23,9 +23,7 @@ import (
 // system pool 2× Standard_D2s_v3 + user pool 3× Standard_D4s_v3 = 16 DSv3 vCPUs.
 const (
 	azureMgmtDSv3vCPUs     = 16
-	azureMgmtMaxDSv3vCPUs  = 84  // system 4 + user max 20×4
-	azureMgmtUpgradeDSv3   = 164 // blue/green overlap worst case
-	azurePostgresHAvCores  = 8   // GP_Standard_D4s_v3 primary + zone-redundant standby
+	azurePostgresHAvCores  = 8 // GP_Standard_D4s_v3 primary + zone-redundant standby
 	azureMgmtVNets         = 1
 	azureCoreInfraVNets    = 3 // mgmt + dev + prod
 	azureCloudPublicIPs    = 1 // AKS outbound
@@ -157,26 +155,6 @@ func buildAzureQuotaDemands(usage azureQuotaUsage, cloud bool) []azureQuotaDeman
 		withAzureUsage(usage, azureQuotaDemand{
 			name: "Total regional vCPUs", usageNames: []string{"cores"},
 			requested: azureMgmtDSv3vCPUs, severity: severityRequired,
-		}),
-		withAzureUsage(usage, azureQuotaDemand{
-			name: "Total regional vCPUs (autoscaling headroom)", usageNames: []string{"cores"},
-			requested: azureMgmtMaxDSv3vCPUs, severity: severityRequired,
-			guidance: "configured max size of the management node pools",
-		}),
-		withAzureUsage(usage, azureQuotaDemand{
-			name: "Total regional vCPUs (blue/green headroom)", usageNames: []string{"cores"},
-			requested: azureMgmtUpgradeDSv3, severity: severityRequired,
-			guidance: "worst-case overlap during blue/green node pool upgrades",
-		}),
-		withAzureUsage(usage, azureQuotaDemand{
-			name: "Standard DSv3 Family vCPUs (autoscaling headroom)", usageNames: []string{"standardDSv3Family"},
-			requested: azureMgmtMaxDSv3vCPUs, severity: severityRequired,
-			guidance: "configured max size of the management node pools",
-		}),
-		withAzureUsage(usage, azureQuotaDemand{
-			name: "Standard DSv3 Family vCPUs (blue/green headroom)", usageNames: []string{"standardDSv3Family"},
-			requested: azureMgmtUpgradeDSv3, severity: severityRequired,
-			guidance: "worst-case overlap during blue/green node pool upgrades",
 		}),
 		withAzureUsage(usage, azureQuotaDemand{
 			name: "Virtual networks", usageNames: []string{"VirtualNetworks"},
