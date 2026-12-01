@@ -52,7 +52,7 @@ require (
 	github.com/olekukonko/tablewriter v1.1.4
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/pkg/errors v0.9.1
-	github.com/pluralsh/console/go/client v1.79.1
+	github.com/pluralsh/console/go/client v1.82.1-0.20261201162228-13b0cab1aa8a
 	github.com/pluralsh/console/go/controller v0.0.0-20260706120905-5f6ff115eb71
 	github.com/pluralsh/console/go/polly v1.0.0
 	github.com/pluralsh/gqlclient v1.12.2
