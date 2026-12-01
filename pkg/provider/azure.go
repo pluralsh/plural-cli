@@ -258,7 +258,9 @@ func (az *AzureProvider) Preflights() []*preflights.Preflight {
 }
 
 func (az *AzureProvider) QuotaPreflights() []*preflights.Preflight {
-	return nil
+	return []*preflights.Preflight{
+		{Name: "Azure Quota Availability", Callback: az.testQuotaAvailability},
+	}
 }
 
 func (*AzureProvider) Permissions() (permissions.Checker, error) {
