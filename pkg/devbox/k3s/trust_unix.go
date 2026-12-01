@@ -34,7 +34,8 @@ func checkRootOwned(path string) error {
 		if st.Uid != 0 {
 			return fmt.Errorf("%s is owned by uid %d, not root", p, st.Uid)
 		}
-		if info.Mode().Perm()&0o022 != 0 && !(info.IsDir() && info.Mode()&os.ModeSticky != 0) {
+		stickyDir := info.IsDir() && info.Mode()&os.ModeSticky != 0
+		if info.Mode().Perm()&0o022 != 0 && !stickyDir {
 			return fmt.Errorf("%s is writable by group or others (%s)", p, info.Mode().Perm())
 		}
 		if p == "/" || p == filepath.Dir(p) {

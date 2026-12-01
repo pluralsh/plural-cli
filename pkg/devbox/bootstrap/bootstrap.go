@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -85,10 +86,15 @@ func (b *Bootstrapper) EnsureProject(name string) (*state.Project, error) {
 	return &state.Project{ID: created.ID, Name: created.Name, Created: true}, nil
 }
 
-// EnsureCluster registers the device cluster in the project, or reuses a registration a devbox setup made. It
-// returns the deploy token, and whether the agent must be (re)installed: for a new registration, or one whose agent
-// never connected.
-func (b *Bootstrapper) EnsureCluster(handle string, project *state.Project) (*state.Cluster, string, bool, error) {
+// ClusterUIDMetadata is the Console cluster metadata key holding the kube-system UID of the cluster a devbox setup
+// registered, so a registration is only ever reused by that same cluster.
+const ClusterUIDMetadata = "plural.sh/devbox-cluster-uid"
+
+// EnsureCluster registers the device cluster (kube-system UID clusterUID) in the project, or reuses the registration
+// a devbox setup made for this same cluster. recordedID is the registration this machine's state already holds, if
+// any: one made before the UID was recorded is trusted and gets it. It returns the deploy token, and whether the
+// agent must be (re)installed: for a new registration, or one whose agent never connected.
+func (b *Bootstrapper) EnsureCluster(handle, clusterUID, recordedID string, project *state.Project) (*state.Cluster, string, bool, error) {
 	existing, err := b.Console.GetCluster(nil, &handle)
 	if err != nil && !consoleerrors.NotFound(err) {
 		return nil, "", false, fmt.Errorf("looking up cluster %s: %w", handle, err)
@@ -103,6 +109,14 @@ func (b *Bootstrapper) EnsureCluster(handle string, project *state.Project) (*st
 			// Only a registration a devbox setup made: adopting any other would hand its services, and its
 			// deletion on down, to this device.
 			return nil, "", false, fmt.Errorf("cluster %s exists in Console but wasn't set up by plural devbox; pick another name with --name", handle)
+		case existing.Metadata[ClusterUIDMetadata] == nil && recordedID != "" && existing.ID == recordedID:
+			// This machine's own registration from before the UID was recorded.
+			if err := b.recordClusterUID(existing, clusterUID); err != nil {
+				return nil, "", false, err
+			}
+		case existing.Metadata[ClusterUIDMetadata] != clusterUID:
+			// Another device's registration: sharing it would share its deploy token, and down here would delete it.
+			return nil, "", false, fmt.Errorf("cluster %s belongs to another device; pick another name with --name", handle)
 		}
 		token, err := b.Console.GetDeployToken(&existing.ID, nil)
 		if err != nil {
@@ -112,20 +126,41 @@ func (b *Bootstrapper) EnsureCluster(handle string, project *state.Project) (*st
 		return &state.Cluster{ID: existing.ID, Handle: handle, Created: true}, token, existing.PingedAt == nil, nil
 	}
 
+	metadata, err := json.Marshal(map[string]string{ClusterUIDMetadata: clusterUID})
+	if err != nil {
+		return nil, "", false, err
+	}
 	created, err := b.Console.CreateCluster(consoleclient.ClusterAttributes{
 		Name:      handle,
 		Handle:    &handle,
 		ProjectID: &project.ID,
 		Tags:      []*consoleclient.TagAttributes{{Name: DeviceTagName, Value: DeviceTagValue}},
+		Metadata:  new(string(metadata)),
 	})
 	if err != nil {
 		return nil, "", false, fmt.Errorf("registering cluster %s: %w", handle, err)
 	}
 	if created.CreateCluster == nil || created.CreateCluster.DeployToken == nil {
-		return nil, "", false, fmt.Errorf("Console returned no deploy token for cluster %s", handle)
+		return nil, "", false, fmt.Errorf("no deploy token for cluster %s in Console's response", handle)
 	}
 	b.logf("Registered cluster %s", handle)
 	return &state.Cluster{ID: created.CreateCluster.ID, Handle: handle, Created: true}, *created.CreateCluster.DeployToken, true, nil
+}
+
+func (b *Bootstrapper) recordClusterUID(cluster *consoleclient.ClusterFragment, clusterUID string) error {
+	metadata := map[string]any{}
+	for k, v := range cluster.Metadata {
+		metadata[k] = v
+	}
+	metadata[ClusterUIDMetadata] = clusterUID
+	data, err := json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+	if _, err := b.Console.UpdateCluster(cluster.ID, consoleclient.ClusterUpdateAttributes{Metadata: new(string(data))}); err != nil {
+		return fmt.Errorf("recording cluster %s's device: %w", cluster.Name, err)
+	}
+	return nil
 }
 
 func hasDeviceTag(tags []*consoleclient.ClusterTags) bool {
@@ -203,7 +238,7 @@ func (b *Bootstrapper) EnsureSubstrate(project *state.Project, version string) (
 
 // EnsureRunner creates the runner's service on the device cluster, or keeps an existing one as is (later edits
 // happen in Console).
-func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version string) (*state.Runner, error) {
+func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version string, previous *state.Runner) (*state.Runner, error) {
 	name := naming.RunnerService(r.Name)
 	existing, err := b.Console.GetClusterService(nil, &name, &cluster.Handle)
 	if err != nil && !consoleerrors.NotFound(err) {
@@ -218,6 +253,14 @@ func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version st
 	}
 	if err == nil && existing != nil {
 		b.logf("Runner %s already exists", r.Name)
+		// The service keeps its values (later edits happen in Console), so record the sizes it was created with,
+		// not this run's plan: other runners are sized against them.
+		if previous != nil {
+			kept := *previous
+			kept.ServiceID = existing.ID
+			return &kept, nil
+		}
+		b.logf("Runner %s's recorded size is this run's plan; if the service was created with other sizes, the next runner's sizing may be off", r.Name)
 		record.ServiceID = existing.ID
 		return record, nil
 	}
@@ -289,12 +332,13 @@ func (b *Bootstrapper) DeleteMarker(ctx context.Context) error {
 	return err
 }
 
-// CheckMarker refuses to set up a cluster already set up for a different Console or project.
-func CheckMarker(m *Marker, consoleURL, project string) error {
+// CheckMarker refuses to set up a cluster already set up for a different Console, project or device name: another
+// registration would replace the agent, and with it the first setup's deploy token.
+func CheckMarker(m *Marker, consoleURL, project, handle string) error {
 	if m == nil {
 		return nil
 	}
-	if m.ConsoleURL != consoleURL || m.Project != project {
+	if m.ConsoleURL != consoleURL || m.Project != project || m.Cluster != handle {
 		return fmt.Errorf("this cluster is already set up as devbox device %s in project %s on %s; run plural devbox down there first",
 			m.Cluster, m.Project, m.ConsoleURL)
 	}

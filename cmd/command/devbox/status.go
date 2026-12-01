@@ -88,7 +88,7 @@ func (p *Plural) handleCheck(c *cli.Context) error {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	path, expectedUID := "", ""
+	var path, expectedUID string
 	switch {
 	case c.Bool("existing-cluster"):
 		tmp, err := os.CreateTemp("", "devbox-check-kubeconfig-")

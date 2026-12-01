@@ -91,10 +91,11 @@ func TestEnsureCluster(t *testing.T) {
 		handle := "devbox-orin-abc123"
 		client.On("GetCluster", (*string)(nil), &handle).Return(nil, notFound())
 		client.On("CreateCluster", mock.MatchedBy(func(a consoleclient.ClusterAttributes) bool {
-			return *a.Handle == handle && *a.ProjectID == "p1" && len(a.Tags) == 1 && a.Tags[0].Name == bootstrap.DeviceTagName && a.Tags[0].Value == bootstrap.DeviceTagValue
+			return *a.Handle == handle && *a.ProjectID == "p1" && len(a.Tags) == 1 && a.Tags[0].Name == bootstrap.DeviceTagName && a.Tags[0].Value == bootstrap.DeviceTagValue &&
+				a.Metadata != nil && *a.Metadata == `{"plural.sh/devbox-cluster-uid":"uid-1"}`
 		})).Return(&consoleclient.CreateCluster{CreateCluster: &consoleclient.CreateCluster_CreateCluster{ID: "c1", DeployToken: new("tok")}}, nil)
 
-		c, token, reinstall, err := b.EnsureCluster(handle, project)
+		c, token, reinstall, err := b.EnsureCluster(handle, "uid-1", "", project)
 		require.NoError(t, err)
 		assert.Equal(t, &state.Cluster{ID: "c1", Handle: handle, Created: true}, c)
 		assert.Equal(t, "tok", token)
@@ -103,7 +104,8 @@ func TestEnsureCluster(t *testing.T) {
 
 	deviceTags := []*consoleclient.ClusterTags{{Name: bootstrap.DeviceTagName, Value: bootstrap.DeviceTagValue}}
 	existing := func(mutate func(*consoleclient.ClusterFragment)) *consoleclient.ClusterFragment {
-		c := &consoleclient.ClusterFragment{ID: "c1", Project: &consoleclient.TinyProjectFragment{ID: "p1"}, Tags: deviceTags, PingedAt: new("2026-12-01T10:00:00Z")}
+		c := &consoleclient.ClusterFragment{ID: "c1", Project: &consoleclient.TinyProjectFragment{ID: "p1"}, Tags: deviceTags, PingedAt: new("2026-12-01T10:00:00Z"),
+			Metadata: map[string]any{bootstrap.ClusterUIDMetadata: "uid-1"}}
 		if mutate != nil {
 			mutate(c)
 		}
@@ -117,12 +119,35 @@ func TestEnsureCluster(t *testing.T) {
 		id := "c1"
 		client.On("GetDeployToken", &id, (*string)(nil)).Return("tok", nil)
 
-		c, token, reinstall, err := b.EnsureCluster(handle, project)
+		c, token, reinstall, err := b.EnsureCluster(handle, "uid-1", "", project)
 		require.NoError(t, err)
 		assert.Equal(t, "c1", c.ID)
 		assert.True(t, c.Created)
 		assert.Equal(t, "tok", token)
 		assert.False(t, reinstall)
+	})
+
+	t.Run("adopts this machine's registration from before the UID was recorded", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		handle := "devbox-orin-abc123"
+		client.On("GetCluster", (*string)(nil), &handle).Return(existing(func(c *consoleclient.ClusterFragment) {
+			c.Metadata = map[string]any{"other": "kept"}
+		}), nil)
+		client.On("UpdateCluster", "c1", mock.MatchedBy(func(a consoleclient.ClusterUpdateAttributes) bool {
+			return a.Metadata != nil && *a.Metadata == `{"other":"kept","plural.sh/devbox-cluster-uid":"uid-1"}`
+		})).Return(&consoleclient.UpdateCluster{}, nil)
+		id := "c1"
+		client.On("GetDeployToken", &id, (*string)(nil)).Return("tok", nil)
+
+		c, _, _, err := b.EnsureCluster(handle, "uid-1", "c1", project)
+		require.NoError(t, err)
+		assert.Equal(t, "c1", c.ID)
+
+		// Without this machine's record of it, the same registration is another device's.
+		b2, client2, _ := newBootstrapper(t)
+		client2.On("GetCluster", (*string)(nil), &handle).Return(existing(func(c *consoleclient.ClusterFragment) { c.Metadata = nil }), nil)
+		_, _, _, err = b2.EnsureCluster(handle, "uid-1", "", project)
+		assert.ErrorContains(t, err, "belongs to another device")
 	})
 
 	t.Run("reinstalls the agent of a registration that never connected", func(t *testing.T) {
@@ -132,7 +157,7 @@ func TestEnsureCluster(t *testing.T) {
 		id := "c1"
 		client.On("GetDeployToken", &id, (*string)(nil)).Return("tok", nil)
 
-		_, _, reinstall, err := b.EnsureCluster(handle, project)
+		_, _, reinstall, err := b.EnsureCluster(handle, "uid-1", "", project)
 		require.NoError(t, err)
 		assert.True(t, reinstall)
 	})
@@ -144,13 +169,16 @@ func TestEnsureCluster(t *testing.T) {
 		"refuses one in another project":          {func(c *consoleclient.ClusterFragment) { c.Project.ID = "other" }, "another project"},
 		"refuses one being deleted":               {func(c *consoleclient.ClusterFragment) { c.DeletedAt = new("2026-12-01T10:00:00Z") }, "still being deleted"},
 		"refuses one plural devbox didn't set up": {func(c *consoleclient.ClusterFragment) { c.Tags = nil }, "wasn't set up by plural devbox"},
+		// Another device's registration: sharing it would share its token, and down here would delete it.
+		"refuses another device's":              {func(c *consoleclient.ClusterFragment) { c.Metadata[bootstrap.ClusterUIDMetadata] = "uid-2" }, "belongs to another device"},
+		"refuses one without a recorded device": {func(c *consoleclient.ClusterFragment) { c.Metadata = nil }, "belongs to another device"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, client, _ := newBootstrapper(t)
 			handle := "devbox-orin-abc123"
 			client.On("GetCluster", (*string)(nil), &handle).Return(existing(tt.mutate), nil)
 
-			_, _, _, err := b.EnsureCluster(handle, project)
+			_, _, _, err := b.EnsureCluster(handle, "uid-1", "", project)
 			assert.ErrorContains(t, err, tt.err)
 			client.AssertNotCalled(t, "GetDeployToken", mock.Anything, mock.Anything)
 		})
@@ -217,11 +245,25 @@ func TestEnsureRunner(t *testing.T) {
 			*a.Helm.Chart == "devbox-runner" && *a.Helm.Version == "0.1.0"
 	})).Return(&consoleclient.ServiceDeploymentExtended{ID: "s1"}, nil)
 
-	r, err := b.EnsureRunner(cluster, runner(), "0.1.0")
+	r, err := b.EnsureRunner(cluster, runner(), "0.1.0", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "s1", r.ServiceID)
 	assert.Equal(t, "microvm", r.SandboxClass)
 	assert.Equal(t, int32(2), r.MaxInstances)
+}
+
+func TestEnsureRunnerKeepsAnExistingServicesSizes(t *testing.T) {
+	b, client, _ := newBootstrapper(t)
+	cluster := &state.Cluster{ID: "c1", Handle: "devbox-orin-abc123"}
+	name := "devbox-runner-default"
+	client.On("GetClusterService", (*string)(nil), &name, &cluster.Handle).Return(&consoleclient.ServiceDeploymentExtended{ID: "s1"}, nil)
+
+	// A retry with other sizing keeps what the service was created with.
+	previous := &state.Runner{Name: "default", SandboxClass: "gvisor", WorkerCPU: "2", WorkerMemory: "4224Mi", MaxInstances: 1}
+	r, err := b.EnsureRunner(cluster, runner(), "0.1.0", previous)
+	require.NoError(t, err)
+	assert.Equal(t, &state.Runner{Name: "default", ServiceID: "s1", SandboxClass: "gvisor", WorkerCPU: "2", WorkerMemory: "4224Mi", MaxInstances: 1}, r)
+	client.AssertNotCalled(t, "CreateClusterService", mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestChartsURLOverride(t *testing.T) {
@@ -238,7 +280,7 @@ func TestChartsURLOverride(t *testing.T) {
 		return *a.Template.Helm.URL == "https://charts.example.com"
 	})).Return(&consoleclient.GlobalServiceFragment{ID: "g1"}, nil)
 
-	_, err := b.EnsureRunner(cluster, runner(), "0.1.0")
+	_, err := b.EnsureRunner(cluster, runner(), "0.1.0", nil)
 	require.NoError(t, err)
 	_, err = b.EnsureSubstrate(&state.Project{ID: "p1", Name: "team"}, "0.1.2")
 	require.NoError(t, err)
@@ -304,9 +346,11 @@ func TestMarker(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &want, m)
 
-	assert.NoError(t, bootstrap.CheckMarker(m, "https://console.example.com", "team"))
-	assert.ErrorContains(t, bootstrap.CheckMarker(m, "https://other.example.com", "team"), "already set up")
-	assert.ErrorContains(t, bootstrap.CheckMarker(m, "https://console.example.com", "other"), "already set up")
+	assert.NoError(t, bootstrap.CheckMarker(m, "https://console.example.com", "team", "devbox-orin-abc123"))
+	assert.ErrorContains(t, bootstrap.CheckMarker(m, "https://other.example.com", "team", "devbox-orin-abc123"), "already set up")
+	assert.ErrorContains(t, bootstrap.CheckMarker(m, "https://console.example.com", "other", "devbox-orin-abc123"), "already set up")
+	// Same Console and project under another name would replace this setup's agent.
+	assert.ErrorContains(t, bootstrap.CheckMarker(m, "https://console.example.com", "team", "devbox-other-def456"), "already set up")
 
 	require.NoError(t, b.DeleteMarker(ctx))
 	require.NoError(t, b.DeleteMarker(ctx))

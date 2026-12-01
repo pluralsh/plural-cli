@@ -131,7 +131,7 @@ func RunProbe(ctx context.Context, client kubernetes.Interface, node string, opt
 	pods := client.CoreV1().Pods(opts.Namespace)
 	pod, err := pods.Create(ctx, probePod(node, opts), metav1.CreateOptions{})
 	if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
-		return "", fmt.Errorf("%w: %v", ErrProbeRejected, err)
+		return "", fmt.Errorf("%w: %w", ErrProbeRejected, err)
 	}
 	if err != nil {
 		return "", fmt.Errorf("creating the host probe pod: %w", err)

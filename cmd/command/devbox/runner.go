@@ -81,12 +81,10 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 	}
 	sandbox := c.String("sandbox")
 	if sandbox == preflight.SandboxAuto || sandbox == "" {
-		sandbox = preflight.SandboxGVisor
-		if st.KVM {
-			sandbox = preflight.SandboxMicroVM
-		}
+		sandbox = autoSandbox(st)
 	}
-	if sandbox == preflight.SandboxMicroVM && !st.KVM {
+	// Only refuse what the probe ruled out: after up --skip-checks, KVM is unknown, not absent.
+	if sandbox == preflight.SandboxMicroVM && st.KVMProbed && !st.KVM {
 		return errors.New("microvm needs /dev/kvm, which plural devbox up didn't find on this node")
 	}
 
@@ -97,12 +95,34 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 	}
 
 	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Kube: kube, Out: os.Stdout, ChartsURL: c.String("charts-url")}
-	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"))
+	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"), st.Runner(name))
 	if err != nil {
 		return err
 	}
 	st.SetRunner(*record)
 	return st.Save()
+}
+
+// autoSandbox is the sandbox an "auto" runner gets: microvm when the probe found /dev/kvm, gvisor when it didn't,
+// and without a probe (up --skip-checks) the class the existing runners share, else gvisor.
+func autoSandbox(st *state.State) string {
+	if st.KVMProbed {
+		if st.KVM {
+			return preflight.SandboxMicroVM
+		}
+		return preflight.SandboxGVisor
+	}
+	shared := ""
+	for _, r := range st.Runners {
+		if shared != "" && r.SandboxClass != shared {
+			return preflight.SandboxGVisor
+		}
+		shared = r.SandboxClass
+	}
+	if shared == "" {
+		return preflight.SandboxGVisor
+	}
+	return shared
 }
 
 func (p *Plural) handleRunnerList(_ *cli.Context) error {

@@ -46,6 +46,8 @@ type State struct {
 	// Arch and KVM are what the preflight probe found on the node.
 	Arch string `json:"arch,omitempty"`
 	KVM  bool   `json:"kvm,omitempty"`
+	// KVMProbed tells a KVM that's absent from one that wasn't checked (up --skip-checks).
+	KVMProbed bool `json:"kvmProbed,omitempty"`
 
 	K3s       *K3s       `json:"k3s,omitempty"`
 	Lima      *Lima      `json:"lima,omitempty"`

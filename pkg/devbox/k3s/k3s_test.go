@@ -3,6 +3,7 @@ package k3s_test
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,6 +168,26 @@ func TestUnparseableMounts(t *testing.T) {
 	problems := k3s.Host{Systemd: true, CgroupV2: true, BadMounts: []string{"/Docker/host"}}.Problems()
 	require.Len(t, problems, 1)
 	assert.Contains(t, problems[0], "sudo umount /Docker/host")
+}
+
+func TestStepStringQuotesForTheShell(t *testing.T) {
+	plain := k3s.Step{Args: []string{"systemctl", "enable", "--now", k3s.Unit}}
+	assert.Equal(t, "sudo systemctl enable --now "+k3s.Unit, plain.String())
+
+	// A printed sh -c step must hand the whole script to sh as one argument when pasted.
+	for _, step := range k3s.PurgeSteps(false) {
+		if step.Args[0] != "sh" {
+			continue
+		}
+		out, err := exec.Command("sh", "-c", "set -- "+strings.TrimPrefix(step.String(), "sudo ")+`; printf '%s\n' "$#"; printf '%s' "$3"`).Output()
+		require.NoError(t, err)
+		count, script, _ := strings.Cut(string(out), "\n")
+		assert.Equal(t, "3", count)
+		assert.Equal(t, step.Args[2], script)
+	}
+
+	quoted := k3s.Step{Args: []string{"echo", "it's"}}
+	assert.Equal(t, `sudo echo 'it'\''s'`, quoted.String())
 }
 
 func TestUpdateUnitSteps(t *testing.T) {

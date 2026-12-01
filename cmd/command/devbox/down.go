@@ -54,41 +54,8 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		}
 	}
 
-	if st.Project != nil || st.Cluster != nil || len(st.Runners) > 0 {
-		if err := p.InitConsoleClient(c.String("token"), c.String("url")); err != nil {
-			return err
-		}
-		if p.ConsoleClient.Url() != st.ConsoleURL {
-			return fmt.Errorf("this machine is set up with %s, not %s; log in to that Console (or pass --url)", st.ConsoleURL, p.ConsoleClient.Url())
-		}
-		b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Out: os.Stdout}
-		// Over a copy: RemoveRunner compacts st.Runners in place.
-		for _, r := range append([]state.Runner(nil), st.Runners...) {
-			if err := b.RemoveRunner(r); err != nil {
-				return err
-			}
-			st.RemoveRunner(r.Name)
-			if err := st.Save(); err != nil {
-				return err
-			}
-		}
-		if st.Cluster != nil {
-			if err := b.RemoveSubstrateIfLast(st.Project, st.Substrate, st.Cluster.ID); err != nil {
-				return err
-			}
-			st.Substrate = nil
-			// A purged cluster is about to vanish: detach it rather than have Console wait on its agent.
-			if err := b.RemoveCluster(st.Cluster, purge && st.Mode != state.ModeExisting); err != nil {
-				return err
-			}
-			st.Cluster = nil
-		}
-		if b.RemoveProjectIfCreated(st.Project) {
-			st.Project = nil
-		}
-		if err := st.Save(); err != nil {
-			return err
-		}
+	if err := p.removeFromConsole(c, st, purge); err != nil {
+		return err
 	}
 
 	// The cluster stays unless purged, so a later up reuses it; drop the marker so that up isn't refused.
@@ -99,23 +66,67 @@ func (p *Plural) handleDown(c *cli.Context) error {
 	}
 
 	if purge {
-		switch st.Mode {
-		case state.ModeK3s:
-			if err := rootRunner(c, k3s.PurgeSteps(otherClusterOnHost())); err != nil {
-				return err
-			}
-			utils.Success("Deleted the k3s cluster\n")
-		case state.ModeExisting:
-			utils.Highlight("Left the existing cluster running; it was never created by this CLI\n")
-		}
-		if err := removeLocalFiles(st); err != nil {
-			return err
-		}
-		utils.Success("This machine's devbox setup is removed\n")
+		return purgeLocal(c, st)
+	}
+	utils.Success("This machine is no longer a devbox device. Its cluster is still running; plural devbox down --purge deletes it, plural devbox up registers it again\n")
+	return nil
+}
+
+// removeFromConsole deletes what the state records as created by devbox in Console, saving the state after each
+// step so an interrupted down picks up where it stopped.
+func (p *Plural) removeFromConsole(c *cli.Context, st *state.State, purge bool) error {
+	if st.Project == nil && st.Cluster == nil && len(st.Runners) == 0 {
 		return nil
 	}
+	if err := p.InitConsoleClient(c.String("token"), c.String("url")); err != nil {
+		return err
+	}
+	if p.ConsoleClient.Url() != st.ConsoleURL {
+		return fmt.Errorf("this machine is set up with %s, not %s; log in to that Console (or pass --url)", st.ConsoleURL, p.ConsoleClient.Url())
+	}
+	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Out: os.Stdout}
+	// Over a copy: RemoveRunner compacts st.Runners in place.
+	for _, r := range append([]state.Runner(nil), st.Runners...) {
+		if err := b.RemoveRunner(r); err != nil {
+			return err
+		}
+		st.RemoveRunner(r.Name)
+		if err := st.Save(); err != nil {
+			return err
+		}
+	}
+	if st.Cluster != nil {
+		if err := b.RemoveSubstrateIfLast(st.Project, st.Substrate, st.Cluster.ID); err != nil {
+			return err
+		}
+		st.Substrate = nil
+		// A purged cluster is about to vanish: detach it rather than have Console wait on its agent.
+		if err := b.RemoveCluster(st.Cluster, purge && st.Mode != state.ModeExisting); err != nil {
+			return err
+		}
+		st.Cluster = nil
+	}
+	if b.RemoveProjectIfCreated(st.Project) {
+		st.Project = nil
+	}
+	return st.Save()
+}
 
-	utils.Success("This machine is no longer a devbox device. Its cluster is still running; plural devbox down --purge deletes it, plural devbox up registers it again\n")
+// purgeLocal removes the CLI's k3s cluster, if it made one, and its local files.
+func purgeLocal(c *cli.Context, st *state.State) error {
+	switch st.Mode {
+	case state.ModeK3s:
+		if err := rootRunner(c, k3s.PurgeSteps(otherClusterOnHost())); err != nil {
+			return err
+		}
+		utils.Success("Deleted the k3s cluster\n")
+	case state.ModeExisting:
+		utils.Highlight("Left the existing cluster running; it was never created by this CLI\n")
+	}
+	if err := removeLocalFiles(st); err != nil {
+		return err
+	}
+	utils.Success("This machine's devbox setup is removed\n")
 	return nil
 }
 
@@ -125,7 +136,8 @@ func otherClusterOnHost() bool {
 }
 
 func clearMarker(st *state.State) error {
-	if st.Kubeconfig == "" {
+	// A setup that stopped before reaching the cluster has no marker to clear.
+	if st.Kubeconfig == "" || st.KubeSystemUID == "" {
 		return nil
 	}
 	kube, _, err := clients(st.Kubeconfig)

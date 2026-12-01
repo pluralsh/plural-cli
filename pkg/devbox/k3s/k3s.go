@@ -174,12 +174,28 @@ type Step struct {
 	Stdin       string
 }
 
+// String is the step as a shell command, quoted so it runs the same when pasted (--print-root-steps).
 func (s Step) String() string {
-	cmd := "sudo " + strings.Join(s.Args, " ")
+	quoted := make([]string, 0, len(s.Args)+1)
+	quoted = append(quoted, "sudo")
+	for _, a := range s.Args {
+		quoted = append(quoted, shellQuote(a))
+	}
+	cmd := strings.Join(quoted, " ")
 	if s.Stdin != "" {
 		cmd += " <<'EOF'\n" + s.Stdin + "EOF"
 	}
 	return cmd
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellQuote leaves plain words alone and single-quotes anything else for POSIX sh.
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // writeFile writes content to path as root, through tee, with mode.

@@ -1,6 +1,7 @@
 package devbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -35,22 +36,10 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	if err := p.InitConsoleClient(c.String("token"), c.String("url")); err != nil {
-		return err
-	}
-	consoleURL := p.ConsoleClient.Url()
-
-	st, err := state.Load()
+	st, err := p.loadForUp(c)
 	if err != nil {
 		return err
 	}
-	if st == nil {
-		st = &state.State{ConsoleURL: consoleURL}
-	}
-	if st.ConsoleURL != "" && st.ConsoleURL != consoleURL {
-		return fmt.Errorf("this machine is set up with %s; run plural devbox down there before using %s", st.ConsoleURL, consoleURL)
-	}
-	st.ConsoleURL = consoleURL
 
 	// 1. The cluster.
 	if err := ensureCluster(ctx, c, st); err != nil {
@@ -59,24 +48,13 @@ func (p *Plural) handleUp(c *cli.Context) error {
 		}
 		return err
 	}
-	kube, dyn, err := clients(st.Kubeconfig)
+	dev, err := pinDevice(ctx, st)
 	if err != nil {
-		return err
-	}
-	uid, err := kubeconfig.ClusterUID(ctx, kube)
-	if err != nil {
-		return err
-	}
-	if st.KubeSystemUID != "" && st.KubeSystemUID != uid {
-		return fmt.Errorf("the cluster changed since the last plural devbox up (kube-system %s, expected %s); run plural devbox down first", uid, st.KubeSystemUID)
-	}
-	st.KubeSystemUID = uid
-	if err := st.Save(); err != nil {
 		return err
 	}
 
 	// 2. Checks.
-	report, err := preflight.Run(ctx, kube, preflight.Options{Sandbox: c.String("sandbox"), SkipProbe: c.Bool("skip-checks"), SubstrateInstalled: st.Substrate != nil})
+	report, err := preflight.Run(ctx, dev.kube, preflight.Options{Sandbox: c.String("sandbox"), SkipProbe: c.Bool("skip-checks"), SubstrateInstalled: st.Substrate != nil})
 	if err != nil {
 		return err
 	}
@@ -84,28 +62,92 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	if report.Failed() {
 		return errors.New("fix the failed checks above, then re-run plural devbox up")
 	}
-	st.Arch, st.KVM = report.Node.Arch, report.Node.KVM
+	st.Arch, st.KVM, st.KVMProbed = report.Node.Arch, report.Node.KVM, report.Node.Probed
 
-	// 3. Console: project, cluster, agent, substrate, runner.
-	host, _ := os.Hostname()
-	defaultName := naming.Default(host, uid)
-	// A re-run keeps the recorded project and cluster: switching would leave the first registration, its agent and
-	// its shared substrate behind.
-	if err := sameAsRecorded("--project", c.String("project"), projectNameOf(st)); err != nil {
+	// 3. Console: project, cluster and agent, then the substrate and runner services.
+	projectName, handle, err := deviceNames(c, st, dev.uid)
+	if err != nil {
 		return err
+	}
+	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Kube: dev.kube, Agent: &agent{p: p}, Out: os.Stdout, ChartsURL: c.String("charts-url")}
+	if err := registerDevice(ctx, b, st, dev, projectName, handle); err != nil {
+		return err
+	}
+	if err := ensureServices(c, b, st, report); err != nil {
+		return err
+	}
+
+	utils.Success("Device %s is registered in project %s on %s\n", handle, projectName, st.ConsoleURL)
+	return p.waitForRunners(ctx, c, st, dev, handle)
+}
+
+// device is the device cluster up works on, with its identity checked against the state file.
+type device struct {
+	kube kubernetes.Interface
+	dyn  dynamic.Interface
+	uid  string
+}
+
+// loadForUp logs in to Console and loads the state, refusing a setup made with another Console.
+func (p *Plural) loadForUp(c *cli.Context) (*state.State, error) {
+	if err := p.InitConsoleClient(c.String("token"), c.String("url")); err != nil {
+		return nil, err
+	}
+	consoleURL := p.ConsoleClient.Url()
+	st, err := state.Load()
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		st = &state.State{}
+	}
+	if st.ConsoleURL != "" && st.ConsoleURL != consoleURL {
+		return nil, fmt.Errorf("this machine is set up with %s; run plural devbox down there before using %s", st.ConsoleURL, consoleURL)
+	}
+	st.ConsoleURL = consoleURL
+	return st, nil
+}
+
+// pinDevice connects to the device cluster and records its identity; a different cluster than the recorded one is
+// refused.
+func pinDevice(ctx context.Context, st *state.State) (*device, error) {
+	kube, dyn, err := clients(st.Kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	uid, err := kubeconfig.ClusterUID(ctx, kube)
+	if err != nil {
+		return nil, err
+	}
+	if st.KubeSystemUID != "" && st.KubeSystemUID != uid {
+		return nil, fmt.Errorf("the cluster changed since the last plural devbox up (kube-system %s, expected %s); run plural devbox down first", uid, st.KubeSystemUID)
+	}
+	st.KubeSystemUID = uid
+	return &device{kube: kube, dyn: dyn, uid: uid}, st.Save()
+}
+
+// deviceNames picks the project and cluster names. A re-run keeps the recorded ones: switching would leave the
+// first registration, its agent and its shared substrate behind.
+func deviceNames(c *cli.Context, st *state.State, uid string) (string, string, error) {
+	if err := sameAsRecorded("--project", c.String("project"), projectNameOf(st)); err != nil {
+		return "", "", err
 	}
 	if err := sameAsRecorded("--name", c.String("name"), clusterHandleOf(st)); err != nil {
-		return err
+		return "", "", err
 	}
-	projectName := firstOf(c.String("project"), projectNameOf(st), defaultName)
-	handle := firstOf(c.String("name"), clusterHandleOf(st), defaultName)
+	host, _ := os.Hostname()
+	defaultName := naming.Default(host, uid)
+	return firstOf(c.String("project"), projectNameOf(st), defaultName), firstOf(c.String("name"), clusterHandleOf(st), defaultName), nil
+}
 
-	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Kube: kube, Agent: &agent{p: p}, Out: os.Stdout, ChartsURL: c.String("charts-url")}
+// registerDevice ensures the project, the cluster's registration, the kube-system marker and the agent, saving the
+// state after each step.
+func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.State, dev *device, projectName, handle string) error {
 	marker, err := b.ReadMarker(ctx)
 	if err != nil {
 		return err
 	}
-	if err := bootstrap.CheckMarker(marker, consoleURL, projectName); err != nil {
+	if err := bootstrap.CheckMarker(marker, st.ConsoleURL, projectName, handle); err != nil {
 		return err
 	}
 
@@ -121,7 +163,12 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	if err := st.Save(); err != nil {
 		return err
 	}
-	cluster, token, reinstallAgent, err := b.EnsureCluster(handle, st.Project)
+
+	recordedID := ""
+	if st.Cluster != nil {
+		recordedID = st.Cluster.ID
+	}
+	cluster, token, reinstallAgent, err := b.EnsureCluster(handle, dev.uid, recordedID, st.Project)
 	if err != nil {
 		return err
 	}
@@ -129,53 +176,59 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	if err := st.Save(); err != nil {
 		return err
 	}
-	if err := b.WriteMarker(ctx, bootstrap.Marker{ConsoleURL: consoleURL, Project: projectName, Cluster: handle}); err != nil {
+	if err := b.WriteMarker(ctx, bootstrap.Marker{ConsoleURL: st.ConsoleURL, Project: projectName, Cluster: handle}); err != nil {
 		return fmt.Errorf("marking the cluster as a devbox device: %w", err)
 	}
 
-	if err := kubeconfig.Verify(ctx, kube, st.KubeSystemUID); err != nil {
+	if err := kubeconfig.Verify(ctx, dev.kube, st.KubeSystemUID); err != nil {
 		return err
 	}
-	if err := b.EnsureAgent(cluster, token, reinstallAgent); err != nil {
-		return err
-	}
+	return b.EnsureAgent(cluster, token, reinstallAgent)
+}
 
-	if st.Substrate, err = b.EnsureSubstrate(st.Project, c.String("substrate-version")); err != nil {
+// ensureServices ensures the project's substrate global service and, on a device without runners, the default one.
+func ensureServices(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, report *preflight.Report) error {
+	substrate, err := b.EnsureSubstrate(st.Project, c.String("substrate-version"))
+	if err != nil {
 		return err
 	}
+	st.Substrate = substrate
 	if err := st.Save(); err != nil {
 		return err
 	}
 
-	runnerName := "default"
-	if st.Runner(runnerName) == nil && len(st.Runners) == 0 {
-		runner, err := planRunner(c, st, report.Node, report.Sandbox, runnerName)
-		if err != nil {
-			return err
-		}
-		record, err := b.EnsureRunner(cluster, *runner, c.String("runner-chart-version"))
-		if err != nil {
-			return err
-		}
-		st.SetRunner(*record)
-		if err := st.Save(); err != nil {
-			return err
-		}
+	const runnerName = "default"
+	if len(st.Runners) > 0 {
+		return nil
 	}
+	runner, err := planRunner(c, st, report.Node, report.Sandbox, runnerName)
+	if err != nil {
+		return err
+	}
+	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"), st.Runner(runnerName))
+	if err != nil {
+		return err
+	}
+	st.SetRunner(*record)
+	return st.Save()
+}
 
-	utils.Success("Device %s is registered in project %s on %s\n", handle, projectName, consoleURL)
-	if wait := c.Duration("wait"); wait > 0 {
-		utils.Highlight("Waiting for the runners. Console deploys Agent Substrate first, then the runners; the first devbox image boot takes a few minutes. Changes:\n")
-		names := make([]string, 0, len(st.Runners))
-		for _, r := range st.Runners {
-			names = append(names, r.Name)
-		}
-		progress := &bootstrap.Progress{Console: p.ConsoleClient, Kube: kube, Dynamic: dyn, Cluster: handle, Runners: names, Out: os.Stdout}
-		if err := progress.Wait(ctx, wait); err != nil {
-			return err
-		}
-		utils.Success("Runners ready: %s\n", strings.Join(names, ", "))
+// waitForRunners follows the device until its runners are ready, unless --wait is 0.
+func (p *Plural) waitForRunners(ctx context.Context, c *cli.Context, st *state.State, dev *device, handle string) error {
+	wait := c.Duration("wait")
+	if wait <= 0 {
+		return nil
 	}
+	utils.Highlight("Waiting for the runners. Console deploys Agent Substrate first, then the runners; the first devbox image boot takes a few minutes. Changes:\n")
+	names := make([]string, 0, len(st.Runners))
+	for _, r := range st.Runners {
+		names = append(names, r.Name)
+	}
+	progress := &bootstrap.Progress{Console: p.ConsoleClient, Kube: dev.kube, Dynamic: dev.dyn, Cluster: handle, Runners: names, Out: os.Stdout}
+	if err := progress.Wait(ctx, wait); err != nil {
+		return err
+	}
+	utils.Success("Runners ready: %s\n", strings.Join(names, ", "))
 	return nil
 }
 

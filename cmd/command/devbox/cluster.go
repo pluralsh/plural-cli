@@ -124,6 +124,17 @@ func ensureK3s(ctx context.Context, c *cli.Context, st *state.State, userKubecon
 	}
 
 	if len(steps) > 0 {
+		// Record the cluster before changing the host, so a run that fails or stops part-way can still be
+		// cleaned up with down --purge (its steps tolerate what wasn't created).
+		if !c.Bool("print-root-steps") {
+			st.Mode = state.ModeK3s
+			if st.K3s == nil {
+				st.K3s = &state.K3s{Unit: k3s.Unit, ConfigPath: k3s.ConfigPath, DataDir: k3s.DataDir}
+			}
+			if err := st.Save(); err != nil {
+				return err
+			}
+		}
 		if err := rootRunner(c, steps); err != nil {
 			return err
 		}
