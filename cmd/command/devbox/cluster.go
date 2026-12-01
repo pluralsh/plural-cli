@@ -32,6 +32,11 @@ func refuseRoot() error {
 
 // rootRunner runs, or with --print-root-steps prints, steps that need root, after confirming them unless --yes.
 func rootRunner(c *cli.Context, steps []k3s.Step) error {
+	return rootRunnerThen(c, steps, nil)
+}
+
+// rootRunnerThen is rootRunner with confirmed, which runs after the user agreed and before the first step.
+func rootRunnerThen(c *cli.Context, steps []k3s.Step, confirmed func() error) error {
 	if c.Bool("print-root-steps") {
 		if err := k3s.RunAll(k3s.Printer{Out: os.Stdout}, steps); err != nil {
 			return err
@@ -47,6 +52,11 @@ func rootRunner(c *cli.Context, steps []k3s.Step) error {
 		}
 		if !common.Confirm("Run them?", "PLURAL_DEVBOX_CONFIRM_ROOT") {
 			return errors.New("cancelled; re-run with --print-root-steps to see the exact commands")
+		}
+	}
+	if confirmed != nil {
+		if err := confirmed(); err != nil {
+			return err
 		}
 	}
 	return k3s.RunAll(k3s.Sudo{Out: os.Stdout}, steps)
@@ -124,18 +134,17 @@ func ensureK3s(ctx context.Context, c *cli.Context, st *state.State, userKubecon
 	}
 
 	if len(steps) > 0 {
-		// Record the cluster before changing the host, so a run that fails or stops part-way can still be
-		// cleaned up with down --purge (its steps tolerate what wasn't created).
-		if !c.Bool("print-root-steps") {
-			st.Mode = state.ModeK3s
+		// Once the user agreed, record the cluster (and where its kubeconfig goes) before changing the host, so a run
+		// that fails or stops part-way can still be cleaned up with down --purge (its steps tolerate what wasn't
+		// created). A cancelled prompt records nothing.
+		record := func() error {
+			st.Mode, st.Kubeconfig = state.ModeK3s, userKubeconfig
 			if st.K3s == nil {
 				st.K3s = &state.K3s{Unit: k3s.Unit, ConfigPath: k3s.ConfigPath, DataDir: k3s.DataDir}
 			}
-			if err := st.Save(); err != nil {
-				return err
-			}
+			return st.Save()
 		}
-		if err := rootRunner(c, steps); err != nil {
+		if err := rootRunnerThen(c, steps, record); err != nil {
 			return err
 		}
 	}

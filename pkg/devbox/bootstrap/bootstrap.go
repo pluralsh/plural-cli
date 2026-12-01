@@ -338,9 +338,14 @@ func CheckMarker(m *Marker, consoleURL, project, handle string) error {
 	if m == nil {
 		return nil
 	}
-	if m.ConsoleURL != consoleURL || m.Project != project || m.Cluster != handle {
-		return fmt.Errorf("this cluster is already set up as devbox device %s in project %s on %s; run plural devbox down there first",
-			m.Cluster, m.Project, m.ConsoleURL)
+	if m.ConsoleURL == consoleURL && m.Project == project && m.Cluster == handle {
+		return nil
 	}
-	return nil
+	if m.ConsoleURL == consoleURL && m.Project == project {
+		// Most likely this machine's own setup under another name, e.g. the state was lost and the hostname changed.
+		return fmt.Errorf("this cluster is already set up as devbox device %s in project %s; if that's this machine's setup, "+
+			"re-run with --name %s, otherwise run plural devbox down where it was set up", m.Cluster, m.Project, m.Cluster)
+	}
+	return fmt.Errorf("this cluster is already set up as devbox device %s in project %s on %s; run plural devbox down there first",
+		m.Cluster, m.Project, m.ConsoleURL)
 }

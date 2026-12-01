@@ -62,7 +62,11 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	if report.Failed() {
 		return errors.New("fix the failed checks above, then re-run plural devbox up")
 	}
-	st.Arch, st.KVM, st.KVMProbed = report.Node.Arch, report.Node.KVM, report.Node.Probed
+	st.Arch = report.Node.Arch
+	// Without a probe (--skip-checks) the KVM answer is unknown: keep what an earlier run found.
+	if report.Node.Probed {
+		st.KVM, st.KVMProbed = report.Node.KVM, true
+	}
 
 	// 3. Console: project, cluster and agent, then the substrate and runner services.
 	projectName, handle, err := deviceNames(c, st, dev.uid)

@@ -421,3 +421,18 @@ func TestSubstrateValuesAreDeviceIndependent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, out, again)
 }
+
+func TestCheckMarker(t *testing.T) {
+	m := &bootstrap.Marker{ConsoleURL: "https://console.example.com", Project: "team", Cluster: "devbox-orin-abc123"}
+	assert.NoError(t, bootstrap.CheckMarker(nil, "https://console.example.com", "team", "devbox-orin-abc123"))
+	assert.NoError(t, bootstrap.CheckMarker(m, "https://console.example.com", "team", "devbox-orin-abc123"))
+
+	// Only the name differs: point at --name, since down can't run without the lost state.
+	assert.ErrorContains(t, bootstrap.CheckMarker(m, "https://console.example.com", "team", "devbox-jetson-abc123"), "--name devbox-orin-abc123")
+
+	// Another project or Console: that setup must be taken down first.
+	err := bootstrap.CheckMarker(m, "https://other.example.com", "team", "devbox-orin-abc123")
+	assert.ErrorContains(t, err, "run plural devbox down there first")
+	assert.NotContains(t, err.Error(), "--name")
+	assert.ErrorContains(t, bootstrap.CheckMarker(m, "https://console.example.com", "other", "devbox-orin-abc123"), "down there first")
+}
