@@ -201,7 +201,7 @@ func buildAzureQuotaDemands(usage azureQuotaUsage, cloud bool) []azureQuotaDeman
 			guidance: "Terraform state storage account created by the CLI before apply",
 		}),
 		withAzureUsage(usage, azureQuotaDemand{
-			name: "AKS managed clusters", usageNames: []string{"ManagedClusterCount", "managedClusters"},
+			name: "AKS managed clusters", usageNames: []string{"ManagedClusters", "ManagedClusterCount", "managedClusters"},
 			requested: 1, severity: severityRequired,
 		}),
 	}
@@ -210,8 +210,8 @@ func buildAzureQuotaDemands(usage azureQuotaUsage, cloud bool) []azureQuotaDeman
 		demands = append(demands, withAzureUsageMap(usage.postgres, azureQuotaDemand{
 			name: "PostgreSQL Flexible Server vCores",
 			usageNames: []string{
-				"standardDDSv3Family",
 				"standardDSv3Family",
+				"standardDDSv3Family",
 				"cores",
 			},
 			requested: azurePostgresHAvCores, severity: severityRequired,
@@ -267,17 +267,15 @@ func collectAzureQuotaUsage(ctx context.Context, cred azcore.TokenCredential, su
 	if err := collectAzureStorageUsages(ctx, cred, subscriptionID, region, storageAccount, &usage); err != nil {
 		return usage, err
 	}
-	if err := collectAzureProviderUsages(ctx, cred, subscriptionID, "Microsoft.ContainerService", region, "2023-09-01", usage.entries); err != nil {
+	if err := collectAzureProviderUsages(ctx, cred, subscriptionID, "Microsoft.ContainerService", region, "", []string{"2025-01-01", "2024-10-01"}, usage.entries); err != nil {
 		return usage, err
 	}
 	if cloud {
 		return usage, nil
 	}
-	// PostgreSQL usage APIs vary by API version; leave postgres map empty on failure so
-	// the demand surfaces a clear "could not resolve" rather than aborting all checks.
-	if err := collectAzureProviderUsages(ctx, cred, subscriptionID, "Microsoft.DBforPostgreSQL", region, "2023-06-01-preview", usage.postgres); err != nil {
-		_ = collectAzureProviderUsages(ctx, cred, subscriptionID, "Microsoft.DBforPostgreSQL", region, "2022-12-01", usage.postgres)
-	}
+	// Flexible Server quotas live under .../resourceType/flexibleServers/usages.
+	// Leave postgres map empty on failure so the demand surfaces a clear resolve error.
+	_ = collectAzureProviderUsages(ctx, cred, subscriptionID, "Microsoft.DBforPostgreSQL", region, "/resourceType/flexibleServers", []string{"2023-12-01-preview", "2024-08-01"}, usage.postgres)
 	return usage, nil
 }
 
@@ -399,13 +397,28 @@ type armUsageList struct {
 	Value []armUsage `json:"value"`
 }
 
-func collectAzureProviderUsages(ctx context.Context, cred azcore.TokenCredential, subscriptionID, provider, region, apiVersion string, entries map[string]azureUsageEntry) error {
+func collectAzureProviderUsages(ctx context.Context, cred azcore.TokenCredential, subscriptionID, provider, region, pathSuffix string, apiVersions []string, entries map[string]azureUsageEntry) error {
+	var lastErr error
+	for _, apiVersion := range apiVersions {
+		if err := collectAzureProviderUsagesOnce(ctx, cred, subscriptionID, provider, region, pathSuffix, apiVersion, entries); err != nil {
+			lastErr = err
+			continue
+		}
+		return nil
+	}
+	if lastErr == nil {
+		return fmt.Errorf("no api versions provided for %s usages", provider)
+	}
+	return lastErr
+}
+
+func collectAzureProviderUsagesOnce(ctx context.Context, cred azcore.TokenCredential, subscriptionID, provider, region, pathSuffix, apiVersion string, entries map[string]azureUsageEntry) error {
 	client, err := arm.NewClient("plural.azure.usages", "v1.0.0", cred, nil)
 	if err != nil {
 		return err
 	}
 
-	path := fmt.Sprintf("/subscriptions/%s/providers/%s/locations/%s/usages", subscriptionID, provider, region)
+	path := fmt.Sprintf("/subscriptions/%s/providers/%s/locations/%s%s/usages", subscriptionID, provider, region, pathSuffix)
 	req, err := runtime.NewRequest(ctx, http.MethodGet, runtime.JoinPaths(client.Endpoint(), path))
 	if err != nil {
 		return err
