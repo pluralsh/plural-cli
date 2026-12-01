@@ -19,9 +19,11 @@ import (
 )
 
 const (
-	// DefaultProbeImage is busybox 1.37.0, pinned by its multi-arch index digest.
-	DefaultProbeImage = "busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
-	probeLabel        = "plural.sh/devbox-probe"
+	// ProbeImage is busybox 1.37.0, pinned by its multi-arch index digest.
+	ProbeImage     = "busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+	probeLabel     = "plural.sh/devbox-probe"
+	probeNamespace = metav1.NamespaceSystem
+	probeTimeout   = 3 * time.Minute
 )
 
 // probeScript reads the host through hostNetwork (so /proc/sys/net is the host's) and read-only hostPath mounts, and
@@ -31,12 +33,6 @@ if [ -c /host/dev/kvm ]; then echo kvm=1; else echo kvm=0; fi
 echo proxy_arp=$(cat /proc/sys/net/ipv4/conf/all/proxy_arp 2>/dev/null || echo 0)
 echo disk_free_kb=$(df -Pk /host/var/lib | awk 'NR==2 {print $4}')
 `
-
-type ProbeOptions struct {
-	Image     string
-	Namespace string
-	Timeout   time.Duration
-}
 
 // Probe is what the probe pod found on the host.
 type Probe struct {
@@ -70,7 +66,7 @@ func ParseProbe(out string) (*Probe, error) {
 	}, nil
 }
 
-func probePod(node string, opts ProbeOptions) *corev1.Pod {
+func probePod(node string) *corev1.Pod {
 	readOnly := true
 	hostPath := func(name, path string) (corev1.Volume, corev1.VolumeMount) {
 		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path}}},
@@ -82,7 +78,7 @@ func probePod(node string, opts ProbeOptions) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: "plural-devbox-probe-",
-			Namespace:    opts.Namespace,
+			Namespace:    probeNamespace,
 			Labels:       map[string]string{probeLabel: "true"},
 		},
 		Spec: corev1.PodSpec{
@@ -99,7 +95,7 @@ func probePod(node string, opts ProbeOptions) *corev1.Pod {
 			Tolerations: []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
 			Containers: []corev1.Container{{
 				Name:         "probe",
-				Image:        opts.Image,
+				Image:        ProbeImage,
 				Command:      []string{"sh", "-c", probeScript},
 				VolumeMounts: []corev1.VolumeMount{devMount, libMount},
 				SecurityContext: &corev1.SecurityContext{
@@ -117,19 +113,9 @@ func probePod(node string, opts ProbeOptions) *corev1.Pod {
 var ErrProbeRejected = errors.New("the cluster rejected the host probe pod (it needs hostNetwork and read-only hostPath mounts)")
 
 // RunProbe runs the probe pod on node and returns its output. The pod is deleted afterwards.
-func RunProbe(ctx context.Context, client kubernetes.Interface, node string, opts ProbeOptions) (string, error) {
-	if opts.Image == "" {
-		opts.Image = DefaultProbeImage
-	}
-	if opts.Namespace == "" {
-		opts.Namespace = metav1.NamespaceSystem
-	}
-	if opts.Timeout == 0 {
-		opts.Timeout = 3 * time.Minute
-	}
-
-	pods := client.CoreV1().Pods(opts.Namespace)
-	pod, err := pods.Create(ctx, probePod(node, opts), metav1.CreateOptions{})
+func RunProbe(ctx context.Context, client kubernetes.Interface, node string) (string, error) {
+	pods := client.CoreV1().Pods(probeNamespace)
+	pod, err := pods.Create(ctx, probePod(node), metav1.CreateOptions{})
 	if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
 		return "", fmt.Errorf("%w: %w", ErrProbeRejected, err)
 	}
@@ -144,7 +130,7 @@ func RunProbe(ctx context.Context, client kubernetes.Interface, node string, opt
 	}()
 
 	var phase corev1.PodPhase
-	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, opts.Timeout, true, func(ctx context.Context) (bool, error) {
+	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, probeTimeout, true, func(ctx context.Context) (bool, error) {
 		p, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
 		if err != nil {
 			return false, err
@@ -153,7 +139,7 @@ func RunProbe(ctx context.Context, client kubernetes.Interface, node string, opt
 		return phase == corev1.PodSucceeded || phase == corev1.PodFailed, nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("waiting for the host probe pod %s/%s (phase %q): %w", opts.Namespace, pod.Name, phase, err)
+		return "", fmt.Errorf("waiting for the host probe pod %s/%s (phase %q): %w", probeNamespace, pod.Name, phase, err)
 	}
 
 	logs, err := pods.GetLogs(pod.Name, &corev1.PodLogOptions{}).Stream(ctx)
@@ -175,5 +161,5 @@ func probeFix(err error) string {
 	if errors.Is(err, ErrProbeRejected) {
 		return "Allow the pod in kube-system, or re-run with --skip-checks and --sandbox set explicitly."
 	}
-	return "Check that the node can pull " + DefaultProbeImage + " and re-run."
+	return "Check that the node can pull " + ProbeImage + " and re-run."
 }

@@ -29,7 +29,7 @@ func node(name, arch, memory string, ready bool) *corev1.Node {
 	}
 }
 
-func cluster(t *testing.T, gitVersion string, podCerts bool, nodes ...*corev1.Node) *fake.Clientset {
+func cluster(t *testing.T, gitVersion string, nodes ...*corev1.Node) *fake.Clientset {
 	t.Helper()
 	client := fake.NewClientset()
 	for _, n := range nodes {
@@ -37,12 +37,6 @@ func cluster(t *testing.T, gitVersion string, podCerts bool, nodes ...*corev1.No
 	}
 	disc := client.Discovery().(*fakediscovery.FakeDiscovery)
 	disc.FakedServerVersion = &version.Info{GitVersion: gitVersion}
-	if podCerts {
-		disc.Resources = []*metav1.APIResourceList{{
-			GroupVersion: "certificates.k8s.io/v1",
-			APIResources: []metav1.APIResource{{Name: "podcertificaterequests"}, {Name: "clustertrustbundles"}, {Name: "certificatesigningrequests"}},
-		}}
-	}
 	return client
 }
 
@@ -56,7 +50,7 @@ func find(r *Report, check string) Result {
 }
 
 func TestRunHealthyCluster(t *testing.T) {
-	client := cluster(t, "v1.37.2+k3s1", true, node("orin", "arm64", "16Gi", true))
+	client := cluster(t, "v1.37.2+k3s1", node("orin", "arm64", "16Gi", true))
 	r, err := Run(context.Background(), client, Options{SkipProbe: true, Sandbox: SandboxGVisor})
 	require.NoError(t, err)
 	assert.False(t, r.Failed(), "%+v", r.Results)
@@ -66,14 +60,12 @@ func TestRunHealthyCluster(t *testing.T) {
 	assert.Equal(t, Warn, find(r, "host probe").Severity)
 }
 
-func TestRunOldClusterWithoutPodCertificates(t *testing.T) {
-	client := cluster(t, "v1.32.3+k3s1", false, node("box", "amd64", "16Gi", true))
+func TestRunOldCluster(t *testing.T) {
+	client := cluster(t, "v1.32.3+k3s1", node("box", "amd64", "16Gi", true))
 	r, err := Run(context.Background(), client, Options{SkipProbe: true})
 	require.NoError(t, err)
 	assert.True(t, r.Failed())
 	assert.Equal(t, Fail, find(r, "Kubernetes version").Severity)
-	assert.Equal(t, Fail, find(r, "pod certificate APIs").Severity)
-	assert.Contains(t, find(r, "pod certificate APIs").Message, "podcertificaterequests, clustertrustbundles")
 }
 
 func TestRunNodeChecks(t *testing.T) {
@@ -91,7 +83,7 @@ func TestRunNodeChecks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := Run(context.Background(), cluster(t, "v1.37.2", true, tt.nodes...), Options{SkipProbe: true})
+			r, err := Run(context.Background(), cluster(t, "v1.37.2", tt.nodes...), Options{SkipProbe: true})
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, find(r, tt.check).Severity, "%+v", r.Results)
 		})
@@ -99,12 +91,17 @@ func TestRunNodeChecks(t *testing.T) {
 }
 
 func TestRunDetectsCNPG(t *testing.T) {
-	client := cluster(t, "v1.37.2", true, node("a", "amd64", "16Gi", true))
+	client := cluster(t, "v1.37.2", node("a", "amd64", "16Gi", true))
 	disc := client.Discovery().(*fakediscovery.FakeDiscovery)
 	disc.Resources = append(disc.Resources, &metav1.APIResourceList{GroupVersion: "postgresql.cnpg.io/v1", APIResources: []metav1.APIResource{{Name: "clusters"}}})
 	r, err := Run(context.Background(), client, Options{SkipProbe: true})
 	require.NoError(t, err)
-	assert.True(t, r.CNPGInstalled)
+	assert.Equal(t, Warn, find(r, "CloudNativePG").Severity)
+
+	// Once Agent Substrate runs here, its own CloudNativePG is the one found.
+	r, err = Run(context.Background(), client, Options{SkipProbe: true, SubstrateInstalled: true})
+	require.NoError(t, err)
+	assert.Empty(t, find(r, "CloudNativePG").Check)
 }
 
 func TestParseProbe(t *testing.T) {
@@ -150,7 +147,7 @@ func TestResolveSandbox(t *testing.T) {
 }
 
 func TestProbePodIsReadOnly(t *testing.T) {
-	pod := probePod("orin", ProbeOptions{Image: DefaultProbeImage, Namespace: "kube-system"})
+	pod := probePod("orin")
 	assert.Equal(t, "orin", pod.Spec.NodeName)
 	assert.True(t, pod.Spec.HostNetwork)
 	for _, m := range pod.Spec.Containers[0].VolumeMounts {

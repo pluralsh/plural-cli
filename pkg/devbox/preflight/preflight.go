@@ -14,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/pluralsh/plural-cli/pkg/devbox/k3s"
 )
 
 type Severity string
@@ -46,7 +48,6 @@ var (
 	WarnMemory = resource.MustParse("12Gi")
 	MinDisk    = resource.MustParse("30Gi")
 	WarnDisk   = resource.MustParse("60Gi")
-	minVersion = semver.MustParse("1.37.0")
 )
 
 // Node is what the checks learned about the device's node.
@@ -62,11 +63,8 @@ type Node struct {
 }
 
 type Report struct {
-	Results       []Result
-	ServerVersion string
-	Node          *Node
-	// CNPGInstalled is set when CloudNativePG's CRDs are already served, so Substrate's bundled operator must stay off.
-	CNPGInstalled bool
+	Results []Result
+	Node    *Node
 	// Sandbox is the runner sandbox class the device supports, resolved from Options.Sandbox.
 	Sandbox string
 }
@@ -92,7 +90,6 @@ type Options struct {
 	SkipProbe bool
 	// SubstrateInstalled is set on re-runs, once the project's Agent Substrate (with its own CloudNativePG) is here.
 	SubstrateInstalled bool
-	Probe              ProbeOptions
 }
 
 // Run checks the cluster behind client.
@@ -102,10 +99,8 @@ func Run(ctx context.Context, client kubernetes.Interface, opts Options) (*Repor
 	if err := checkVersion(r, client); err != nil {
 		return nil, err
 	}
-	checkPodCertificates(r, client)
-	r.CNPGInstalled = served(client, "postgresql.cnpg.io/v1", "clusters")
 	// Once Agent Substrate runs here, the CloudNativePG it bundles is the one found.
-	if r.CNPGInstalled && !opts.SubstrateInstalled {
+	if !opts.SubstrateInstalled && served(client, "postgresql.cnpg.io/v1", "clusters") {
 		r.add("CloudNativePG", Warn, "CloudNativePG is already installed, and Agent Substrate bundles its own operator; the two can conflict",
 			"Use a cluster without CloudNativePG, or uninstall it first.")
 	}
@@ -122,7 +117,7 @@ func Run(ctx context.Context, client kubernetes.Interface, opts Options) (*Repor
 	if opts.SkipProbe {
 		r.add("host probe", Warn, "skipped: /dev/kvm, sysctls and free disk weren't checked", "")
 	} else {
-		out, err := RunProbe(ctx, client, node.Name, opts.Probe)
+		out, err := RunProbe(ctx, client, node.Name)
 		if err != nil {
 			r.add("host probe", Fail, err.Error(), probeFix(err))
 		} else if probe, err := ParseProbe(out); err != nil {
@@ -141,35 +136,19 @@ func checkVersion(r *Report, client kubernetes.Interface) error {
 	if err != nil {
 		return fmt.Errorf("can't reach the cluster's API server: %w", err)
 	}
-	r.ServerVersion = info.GitVersion
 	v, err := semver.NewVersion(strings.TrimPrefix(info.GitVersion, "v"))
 	if err != nil {
 		r.add("Kubernetes version", Fail, fmt.Sprintf("can't parse server version %q", info.GitVersion), "")
 		return nil
 	}
 	core, _ := semver.NewVersion(fmt.Sprintf("%d.%d.%d", v.Major(), v.Minor(), v.Patch()))
-	if core.LessThan(minVersion) {
-		r.add("Kubernetes version", Fail, fmt.Sprintf("Kubernetes %s is older than %s", info.GitVersion, minVersion),
+	if core.LessThan(k3s.MinVersion) {
+		r.add("Kubernetes version", Fail, fmt.Sprintf("Kubernetes %s is older than %s", info.GitVersion, k3s.MinVersion),
 			"Agent Substrate needs the pod certificate APIs, which are on by default from Kubernetes 1.37. Upgrade the cluster (for k3s, install k3s v1.37 or newer).")
 		return nil
 	}
 	r.add("Kubernetes version", Pass, info.GitVersion, "")
 	return nil
-}
-
-func checkPodCertificates(r *Report, client kubernetes.Interface) {
-	var missing []string
-	for _, resource := range []string{"podcertificaterequests", "clustertrustbundles"} {
-		if !served(client, "certificates.k8s.io/v1", resource) && !served(client, "certificates.k8s.io/v1beta1", resource) {
-			missing = append(missing, resource)
-		}
-	}
-	if len(missing) > 0 {
-		r.add("pod certificate APIs", Fail, "certificates.k8s.io doesn't serve "+strings.Join(missing, ", "),
-			"They're on by default from Kubernetes 1.37. On 1.34-1.36 enable the PodCertificateRequest, ClusterTrustBundle and ClusterTrustBundleProjection feature gates and the certificates.k8s.io/v1beta1 API.")
-		return
-	}
-	r.add("pod certificate APIs", Pass, "served", "")
 }
 
 func served(client kubernetes.Interface, groupVersion, resource string) bool {

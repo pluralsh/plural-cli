@@ -5,7 +5,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
 )
 
@@ -31,21 +30,4 @@ func TestAutoSandbox(t *testing.T) {
 	unprobed.Runners = append(unprobed.Runners, state.Runner{Name: "c", SandboxClass: "gvisor"})
 	assert.Equal(t, "gvisor", autoSandbox(unprobed))
 	assert.Equal(t, "gvisor", autoSandbox(&state.State{}))
-}
-
-func TestOwnsMarker(t *testing.T) {
-	mine := &bootstrap.Marker{ConsoleURL: "https://console.example.com", Project: "team", Cluster: "devbox-orin-abc123"}
-	assert.True(t, ownsMarker(mine, "https://console.example.com", "devbox-orin-abc123"))
-
-	// A setup refused because the cluster is another setup's must leave that setup's marker alone.
-	assert.False(t, ownsMarker(mine, "https://console.example.com", "devbox-other-def456"))
-	assert.False(t, ownsMarker(mine, "https://other.example.com", "devbox-orin-abc123"))
-	assert.False(t, ownsMarker(mine, "https://console.example.com", ""))
-	assert.False(t, ownsMarker(nil, "https://console.example.com", "devbox-orin-abc123"))
-}
-
-func TestFirstOf(t *testing.T) {
-	assert.Equal(t, "flag", firstOf("flag", "state", "default"))
-	assert.Equal(t, "state", firstOf("", "state", "default"))
-	assert.Equal(t, "default", firstOf("", "", "default"))
 }

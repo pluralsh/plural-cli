@@ -31,3 +31,12 @@ func TestSafePath(t *testing.T) {
 	assert.False(t, safePath.MatchString("/opt/k3s%n"))
 	assert.False(t, safePath.MatchString("relative/k3s"))
 }
+
+func TestOwnerOf(t *testing.T) {
+	uid, ok := ownerOf(RenderUnit("/usr/local/bin/k3s", 1000))
+	assert.True(t, ok)
+	assert.Equal(t, 1000, uid)
+
+	_, ok = ownerOf("[Unit]\nDescription=k3s\n")
+	assert.False(t, ok)
+}

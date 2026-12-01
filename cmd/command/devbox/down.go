@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/urfave/cli"
 
 	"github.com/pluralsh/plural-cli/pkg/common"
+	"github.com/pluralsh/plural-cli/pkg/console"
 	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
 	"github.com/pluralsh/plural-cli/pkg/devbox/k3s"
 	"github.com/pluralsh/plural-cli/pkg/devbox/kubeconfig"
@@ -35,6 +37,13 @@ func (p *Plural) handleDown(c *cli.Context) error {
 	}
 	purge := c.Bool("purge")
 
+	// Checked before Console cleanup, so a refused purge leaves the setup as it was.
+	if purge && st.Mode == state.ModeK3s && k3s.UnitInstalled() {
+		if err := ownUnit(st); err != nil {
+			return err
+		}
+	}
+
 	// Printing the root steps changes nothing, in Console or on the host.
 	if c.Bool("print-root-steps") {
 		if purge && st.Mode == state.ModeK3s {
@@ -54,27 +63,16 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		}
 	}
 
-	// The marker this setup wrote, recorded apart from the registration so a down interrupted after Console
-	// cleanup can still clear it. States from before that record fall back to the registration.
-	registered := firstOf(st.Marker, clusterHandleOf(st))
 	if err := p.removeFromConsole(c, st, purge); err != nil {
 		return err
 	}
 
-	// The cluster stays unless purged, so a later up reuses it; drop the marker so that up isn't refused.
-	if !purge || st.Mode == state.ModeExisting {
-		if err := clearMarker(st, registered); err != nil {
-			utils.Warn("Couldn't remove the kube-system/plural-devbox marker: %v; plural devbox down retries it\n", err)
-		} else if st.Marker != "" {
-			st.Marker = ""
-			if err := st.Save(); err != nil {
-				return err
-			}
-		}
-	}
-
 	if purge {
 		return purgeLocal(c, st)
+	}
+	if pending := pendingInConsole(st); pending != "" {
+		utils.Warn("Not finished: %s; run plural devbox down again later\n", pending)
+		return nil
 	}
 	utils.Success("This machine is no longer a devbox device. Its cluster is still running; plural devbox down --purge deletes it, plural devbox up registers it again\n")
 	return nil
@@ -104,24 +102,49 @@ func (p *Plural) removeFromConsole(c *cli.Context, st *state.State, purge bool) 
 		}
 	}
 	if st.Cluster != nil {
-		if err := b.RemoveSubstrateIfLast(st.Project, st.Substrate, st.Cluster.ID); err != nil {
+		removed, err := b.RemoveSubstrateIfLast(st.Project, st.Substrate, st.Cluster.ID)
+		if err != nil {
 			return err
 		}
+		if !removed && st.Project != nil && st.Project.Created {
+			// The project outlives this device with the Agent Substrate service in it.
+			utils.Highlight("Keeping project %s: its Agent Substrate service stays for the project's other devices\n", st.Project.Name)
+			st.Project.Created = false
+		}
 		st.Substrate = nil
-		// A purged cluster is about to vanish: detach it rather than have Console wait on its agent.
-		if err := b.RemoveCluster(st.Cluster, purge && st.Mode != state.ModeExisting); err != nil {
+		if err := st.Save(); err != nil {
 			return err
+		}
+
+		ctx, cancel := signalContext()
+		defer cancel()
+		// A purged k3s cluster is about to vanish: detach it rather than have Console wait on its agent. Otherwise
+		// Console has the agent delete its services first, and the project can only go once the cluster has.
+		gone, err := b.RemoveCluster(ctx, st.Cluster, purge && st.Mode == state.ModeK3s, clusterRemovalWait)
+		if err != nil {
+			return err
+		}
+		if !gone {
+			return st.Save()
 		}
 		st.Cluster = nil
 	}
-	if b.RemoveProjectIfCreated(st.Project) {
-		st.Project = nil
-	}
+	b.RemoveProjectIfCreated(st.Project)
+	st.Project = nil
 	return st.Save()
 }
 
-// purgeLocal removes the CLI's k3s cluster, if it made one, and its local files.
+// clusterRemovalWait is how long down waits for Console to delete the cluster's services and the cluster.
+const clusterRemovalWait = 5 * time.Minute
+
+// purgeLocal removes the CLI's k3s cluster, if it made one, and its local files. The state stays while Console still
+// has something to remove, so a later down finishes it.
 func purgeLocal(c *cli.Context, st *state.State) error {
+	// The cluster's agent finishes Console's removal, so it stays until that's done.
+	if pending := pendingInConsole(st); pending != "" {
+		utils.Warn("Kept this machine's devbox setup: %s; run plural devbox down --purge again to finish\n", pending)
+		return nil
+	}
 	switch st.Mode {
 	case state.ModeK3s:
 		if err := rootRunner(c, k3s.PurgeSteps(skipSharedCleanup())); err != nil {
@@ -129,6 +152,13 @@ func purgeLocal(c *cli.Context, st *state.State) error {
 		}
 		utils.Success("Deleted the k3s cluster\n")
 	case state.ModeExisting:
+		// Console only drains the cluster's services; the operator this setup installed stays unless removed here.
+		if st.AgentInstalled {
+			if err := uninstallAgent(st); err != nil {
+				return fmt.Errorf("removing the deployment operator this setup installed: %w", err)
+			}
+			utils.Success("Removed the deployment operator\n")
+		}
 		utils.Highlight("Left the existing cluster running; it was never created by this CLI\n")
 	}
 	if err := removeLocalFiles(st); err != nil {
@@ -145,13 +175,8 @@ func skipSharedCleanup() bool {
 	return !k3s.UnitInstalled() || k3s.OtherClusterInstalled() || k3s.Inspect().OtherServer != ""
 }
 
-// clearMarker deletes the cluster's kube-system/plural-devbox marker when it's this setup's: the one written for the
-// registration this machine made (handle) on its Console. A setup that never registered, or was refused because the
-// cluster is another setup's, leaves that marker alone.
-func clearMarker(st *state.State, handle string) error {
-	if st.Kubeconfig == "" || st.KubeSystemUID == "" || handle == "" {
-		return nil
-	}
+// uninstallAgent removes the deployment operator from the device cluster, after checking it's still that cluster.
+func uninstallAgent(st *state.State) error {
 	kube, _, err := clients(st.Kubeconfig)
 	if err != nil {
 		return err
@@ -161,17 +186,18 @@ func clearMarker(st *state.State, handle string) error {
 	if err := kubeconfig.Verify(ctx, kube, st.KubeSystemUID); err != nil {
 		return err
 	}
-	b := &bootstrap.Bootstrapper{Kube: kube}
-	marker, err := b.ReadMarker(ctx)
-	if err != nil || !ownsMarker(marker, st.ConsoleURL, handle) {
+	if err := kubeconfig.Use(st.Kubeconfig); err != nil {
 		return err
 	}
-	return b.DeleteMarker(ctx)
+	return console.UninstallAgent(console.OperatorNamespace)
 }
 
-// ownsMarker reports whether the marker was written for this machine's registration.
-func ownsMarker(m *bootstrap.Marker, consoleURL, handle string) bool {
-	return m != nil && handle != "" && m.ConsoleURL == consoleURL && m.Cluster == handle
+// pendingInConsole says what down still has to remove from Console, if anything.
+func pendingInConsole(st *state.State) string {
+	if st.Cluster != nil {
+		return "Console is still removing cluster " + st.Cluster.Handle
+	}
+	return ""
 }
 
 func removeLocalFiles(st *state.State) error {

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/urfave/cli"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -73,7 +75,7 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Kube: dev.kube, Agent: &agent{p: p}, Out: os.Stdout, ChartsURL: c.String("charts-url")}
+	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Agent: &agent{p: p}, Out: os.Stdout, ChartsURL: c.String("charts-url")}
 	if err := registerDevice(ctx, b, st, dev, projectName, handle); err != nil {
 		return err
 	}
@@ -82,7 +84,7 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	}
 
 	utils.Success("Device %s is registered in project %s on %s\n", handle, projectName, st.ConsoleURL)
-	return p.waitForRunners(ctx, c, st, dev, handle)
+	return waitForRunners(ctx, c, st, dev)
 }
 
 // device is the device cluster up works on, with its identity checked against the state file.
@@ -144,15 +146,21 @@ func deviceNames(c *cli.Context, st *state.State, uid string) (string, string, e
 	return firstOf(c.String("project"), projectNameOf(st), defaultName), firstOf(c.String("name"), clusterHandleOf(st), defaultName), nil
 }
 
-// registerDevice ensures the project, the cluster's registration, the kube-system marker and the agent, saving the
-// state after each step.
+// registerDevice ensures the project, the cluster's registration and the agent, saving the state after each step.
 func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.State, dev *device, projectName, handle string) error {
-	marker, err := b.ReadMarker(ctx)
-	if err != nil {
-		return err
-	}
-	if err := bootstrap.CheckMarker(marker, st.ConsoleURL, projectName, handle); err != nil {
-		return err
+	// A new registration replaces the cluster's deployment operator, and with it the registration that operator
+	// serves: refuse a cluster another Console registration already manages. A setup with a registration on record
+	// installed the operator itself.
+	if !st.AgentInstalled && st.Cluster == nil {
+		installed, err := b.Agent.Installed()
+		if err != nil {
+			return fmt.Errorf("checking for a deployment operator: %w", err)
+		}
+		if installed {
+			return fmt.Errorf("this cluster already runs a Plural deployment operator (Helm release %s in %s) for another Console "+
+				"registration, which registering it again would replace; remove that registration and its operator first, or use another cluster",
+				console.ReleaseName, console.OperatorNamespace)
+		}
 	}
 
 	project, err := b.EnsureProject(projectName)
@@ -168,24 +176,21 @@ func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.St
 		return err
 	}
 
-	recordedID := ""
-	if st.Cluster != nil {
-		recordedID = st.Cluster.ID
-	}
-	cluster, token, reinstallAgent, err := b.EnsureCluster(handle, dev.uid, recordedID, st.Project)
+	cluster, token, reinstallAgent, err := b.EnsureCluster(handle, dev.uid, st.Project)
 	if err != nil {
 		return err
 	}
-	// The marker is recorded before it's written, so down can clear it even if writing it was interrupted.
-	st.Cluster, st.Marker = cluster, handle
+	st.Cluster = cluster
 	if err := st.Save(); err != nil {
 		return err
 	}
-	if err := b.WriteMarker(ctx, bootstrap.Marker{ConsoleURL: st.ConsoleURL, Project: projectName, Cluster: handle}); err != nil {
-		return fmt.Errorf("marking the cluster as a devbox device: %w", err)
-	}
 
 	if err := kubeconfig.Verify(ctx, dev.kube, st.KubeSystemUID); err != nil {
+		return err
+	}
+	// Recorded first: an install that fails part-way may still leave the operator behind.
+	st.AgentInstalled = true
+	if err := st.Save(); err != nil {
 		return err
 	}
 	return b.EnsureAgent(cluster, token, reinstallAgent)
@@ -196,6 +201,10 @@ func ensureServices(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, 
 	substrate, err := b.EnsureSubstrate(st.Project, c.String("substrate-version"))
 	if err != nil {
 		return err
+	}
+	// Reusing it on a re-run doesn't make it another device's: keep whether this device created it.
+	if st.Substrate != nil && st.Substrate.GlobalServiceID == substrate.GlobalServiceID {
+		substrate.Created = substrate.Created || st.Substrate.Created
 	}
 	st.Substrate = substrate
 	if err := st.Save(); err != nil {
@@ -210,7 +219,7 @@ func ensureServices(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, 
 	if err != nil {
 		return err
 	}
-	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"), st.Runner(runnerName))
+	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"))
 	if err != nil {
 		return err
 	}
@@ -218,23 +227,49 @@ func ensureServices(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, 
 	return st.Save()
 }
 
-// waitForRunners follows the device until its runners are ready, unless --wait is 0.
-func (p *Plural) waitForRunners(ctx context.Context, c *cli.Context, st *state.State, dev *device, handle string) error {
-	wait := c.Duration("wait")
-	if wait <= 0 {
+// waitForRunners waits until the device's runners are ready, unless --wait is 0, printing each runner's status as it
+// changes.
+func waitForRunners(ctx context.Context, c *cli.Context, st *state.State, dev *device) error {
+	timeout := c.Duration("wait")
+	if timeout <= 0 {
 		return nil
 	}
-	utils.Highlight("Waiting for the runners. Console deploys Agent Substrate first, then the runners; the first devbox image boot takes a few minutes. Changes:\n")
-	names := make([]string, 0, len(st.Runners))
-	for _, r := range st.Runners {
-		names = append(names, r.Name)
+	utils.Highlight("Waiting for the runners. Console deploys Agent Substrate first, then the runners; the first devbox image boot takes a few minutes.\n")
+	last := map[string]string{}
+	err := wait.PollUntilContextTimeout(ctx, 10*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		allReady := true
+		for _, r := range st.Runners {
+			status := runnerStatus(ctx, dev.dyn, r.Name)
+			if status != last[r.Name] {
+				fmt.Printf("  %s: %s\n", r.Name, status)
+				last[r.Name] = status
+			}
+			allReady = allReady && status == "ready"
+		}
+		return allReady, nil
+	})
+	if err != nil {
+		return fmt.Errorf("the runners aren't ready after %s; plural devbox status shows where they are, and Console shows the services' errors: %w", timeout, err)
 	}
-	progress := &bootstrap.Progress{Console: p.ConsoleClient, Kube: dev.kube, Dynamic: dev.dyn, Cluster: handle, Runners: names, Out: os.Stdout}
-	if err := progress.Wait(ctx, wait); err != nil {
-		return err
-	}
-	utils.Success("Runners ready: %s\n", strings.Join(names, ", "))
+	utils.Success("Runners ready\n")
 	return nil
+}
+
+// runnerStatus describes a runner's DevboxRunner: ready, not deployed yet, or why it isn't ready.
+func runnerStatus(ctx context.Context, dyn dynamic.Interface, name string) string {
+	exists, ready, message, err := bootstrap.RunnerStatus(ctx, dyn, name)
+	switch {
+	case err != nil:
+		return "can't read it: " + err.Error()
+	case !exists:
+		return "not deployed yet (Console syncs Agent Substrate first)"
+	case ready:
+		return "ready"
+	case message == "":
+		return "not ready yet"
+	default:
+		return "not ready: " + message
+	}
 }
 
 // planRunner sizes a runner from the node's capacity and what the device's other runners already hold.

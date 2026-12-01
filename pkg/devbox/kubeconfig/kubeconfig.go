@@ -96,15 +96,6 @@ func Use(path string) error {
 	return os.Setenv("KUBECONFIG", path)
 }
 
-// Clientset builds a client for the kubeconfig at path.
-func Clientset(path string) (kubernetes.Interface, error) {
-	conf, err := clientcmd.BuildConfigFromFlags("", path)
-	if err != nil {
-		return nil, err
-	}
-	return kubernetes.NewForConfig(conf)
-}
-
 // ClusterUID is the kube-system namespace's UID, which identifies a cluster for its lifetime.
 func ClusterUID(ctx context.Context, client kubernetes.Interface) (string, error) {
 	ns, err := client.CoreV1().Namespaces().Get(ctx, metav1.NamespaceSystem, metav1.GetOptions{})

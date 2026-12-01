@@ -76,15 +76,6 @@ func (p *Plural) commands() []cli.Command {
 			Action: p.handleUp,
 		},
 		{
-			Name:  "check",
-			Usage: "checks whether this machine (or --existing-cluster) can run devboxes, without changing anything",
-			Flags: append([]cli.Flag{
-				cli.StringFlag{Name: "sandbox", Value: "auto", Usage: "sandbox to check for: auto, microvm or gvisor"},
-				cli.BoolFlag{Name: "skip-checks", Usage: "skip the host probe"},
-			}, clusterFlags...),
-			Action: p.handleCheck,
-		},
-		{
 			Name:   "status",
 			Usage:  "shows this machine's devbox setup",
 			Action: p.handleStatus,
@@ -92,8 +83,9 @@ func (p *Plural) commands() []cli.Command {
 		{
 			Name:  "down",
 			Usage: "removes this machine's devbox setup from Console",
-			Description: "Deletes the runners, the project's Agent Substrate when no other device uses it, the cluster's registration, and the " +
-				"project when the CLI created it and it's empty. With --purge it also stops and removes the CLI's k3s cluster and its data.",
+			Description: "Deletes the runners, the project's Agent Substrate when this device created it and no other device uses it, " +
+				"the cluster's registration (waiting for Console to remove its services), and the project when the CLI created it. " +
+				"With --purge it also stops and removes the CLI's k3s cluster and its data. Re-run it to finish what Console hadn't removed yet.",
 			Flags: append([]cli.Flag{
 				cli.BoolFlag{Name: "purge", Usage: "also stop and delete the k3s cluster the CLI created, with all devbox data"},
 				cli.BoolFlag{Name: "print-root-steps", Usage: "print the commands that need root instead of running them"},
@@ -111,11 +103,6 @@ func (p *Plural) commands() []cli.Command {
 					ArgsUsage: "NAME",
 					Flags:     append(append([]cli.Flag{}, sizingFlags...), consoleFlags...),
 					Action:    p.handleRunnerAdd,
-				},
-				{
-					Name:   "list",
-					Usage:  "lists the runners",
-					Action: p.handleRunnerList,
 				},
 				{
 					Name:      "remove",

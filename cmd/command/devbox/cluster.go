@@ -76,8 +76,6 @@ func ensureCluster(ctx context.Context, c *cli.Context, st *state.State) error {
 	switch {
 	case st.Mode == state.ModeExisting:
 		// Pinned on the first up; nothing to start.
-	case st.Mode == state.ModeLima:
-		return errors.New("this setup uses a Lima VM, which this CLI version can't manage yet")
 	case c.Bool("existing-cluster"):
 		if err := kubeconfig.Pin(c.String("kubeconfig"), c.String("context"), path); err != nil {
 			return err
@@ -101,6 +99,11 @@ func ensureCluster(ctx context.Context, c *cli.Context, st *state.State) error {
 func ensureK3s(ctx context.Context, c *cli.Context, st *state.State, userKubeconfig string) error {
 	host := k3s.Inspect()
 	installed := k3s.UnitInstalled()
+	if installed {
+		if err := ownUnit(st); err != nil {
+			return err
+		}
+	}
 
 	if !installed || !host.UnitActive {
 		// Only checked before starting: a running unit of ours makes the other checks moot.
@@ -109,28 +112,20 @@ func ensureK3s(ctx context.Context, c *cli.Context, st *state.State, userKubecon
 		}
 	}
 
-	for _, w := range host.Warnings() {
-		utils.Warn("! %s\n", w)
-	}
-
 	var steps []k3s.Step
 	version := ""
-	bin, binErr := supportedK3s()
 	switch {
-	case installed && binErr == nil && k3s.UnitOutdated(bin.Path):
-		// An older CLI wrote the unit: carry this version's fixes to it.
-		utils.Highlight("Updating %s to this CLI version's unit\n", k3s.Unit)
-		steps, version = k3s.UpdateUnitSteps(bin.Path), bin.Version
 	case installed && host.UnitActive:
 		utils.Highlight("Using the running %s\n", k3s.Unit)
 	case installed:
 		steps = k3s.StartSteps()
 	default:
-		if binErr != nil {
-			return binErr
+		bin, err := supportedK3s()
+		if err != nil {
+			return err
 		}
 		utils.Highlight("Starting a k3s %s cluster for devboxes as %s\n", bin.Version, k3s.Unit)
-		steps, version = k3s.InstallSteps(bin.Path), bin.Version
+		steps, version = k3s.InstallSteps(bin.Path, os.Getuid()), bin.Version
 	}
 
 	if len(steps) > 0 {
@@ -177,12 +172,32 @@ func ensureK3s(ctx context.Context, c *cli.Context, st *state.State, userKubecon
 		st.K3s.Version = version
 	}
 
-	client, err := kubeconfig.Clientset(userKubeconfig)
+	client, _, err := clients(userKubeconfig)
 	if err != nil {
 		return err
 	}
 	utils.Highlight("Waiting for the node to become ready...\n")
 	return bootstrap.WaitNodeReady(ctx, client, 5*time.Minute)
+}
+
+// ownUnit refuses the installed k3s unit when it's another user's devbox cluster: the unit is machine-wide, and using
+// or purging it would take over or delete that user's setup. A unit without an owner line counts as this user's only
+// when their state recorded starting it.
+func ownUnit(st *state.State) error {
+	uid, ok := k3s.UnitOwner()
+	switch {
+	case ok && uid == os.Getuid():
+		return nil
+	case ok:
+		return fmt.Errorf("%s runs another user's devbox cluster (uid %d); one machine runs one, so set this machine up from that user, "+
+			"or have them run plural devbox down --purge first", k3s.Unit, uid)
+	case st.K3s != nil:
+		return nil
+	default:
+		return fmt.Errorf("%s is installed, but this user's devbox state doesn't record it. Have whoever set it up run plural devbox down --purge; "+
+			"if it's yours and ~/.plural/devbox.yml is lost, remove it with `sudo systemctl disable --now %s && sudo rm -rf --one-file-system %s %s %s %s`",
+			k3s.Unit, k3s.Unit, k3s.UnitPath, k3s.ConfigDir, k3s.SysctlPath, k3s.StateDir)
+	}
 }
 
 // supportedK3s finds a k3s binary root may run and that's new enough, or says how to get one.

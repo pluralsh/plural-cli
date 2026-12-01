@@ -59,9 +59,6 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 
 	ctx, cancel := signalContext()
 	defer cancel()
-	if err := kubeconfig.Use(st.Kubeconfig); err != nil {
-		return err
-	}
 	kube, _, err := clients(st.Kubeconfig)
 	if err != nil {
 		return err
@@ -94,8 +91,8 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 		return err
 	}
 
-	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Kube: kube, Out: os.Stdout, ChartsURL: c.String("charts-url")}
-	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"), st.Runner(name))
+	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Out: os.Stdout, ChartsURL: c.String("charts-url")}
+	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"))
 	if err != nil {
 		return err
 	}
@@ -123,22 +120,6 @@ func autoSandbox(st *state.State) string {
 		return preflight.SandboxGVisor
 	}
 	return shared
-}
-
-func (p *Plural) handleRunnerList(_ *cli.Context) error {
-	st, err := loadSetup()
-	if err != nil {
-		return err
-	}
-	if len(st.Runners) == 0 {
-		fmt.Println("No runners")
-		return nil
-	}
-	fmt.Printf("%-14s %-8s %-14s %-8s %s\n", "NAME", "SANDBOX", "MAX DEVBOXES", "CPU", "MEMORY")
-	for _, r := range st.Runners {
-		fmt.Printf("%-14s %-8s %-14d %-8s %s\n", r.Name, r.SandboxClass, r.MaxInstances, r.WorkerCPU, r.WorkerMemory)
-	}
-	return nil
 }
 
 func (p *Plural) handleRunnerRemove(c *cli.Context) error {

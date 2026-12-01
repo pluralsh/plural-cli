@@ -9,15 +9,6 @@ import (
 	"syscall"
 )
 
-// freeBytes is the space available to unprivileged users on the filesystem at path.
-func freeBytes(path string) (uint64, bool) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return 0, false
-	}
-	return st.Bavail * uint64(st.Bsize), true
-}
-
 // checkRootOwned refuses a binary root would run that a non-root user could change: the file and every directory
 // above it must be owned by root and not writable by group or others. Otherwise anything running as the user could
 // swap the binary the CLI's unit starts as root on every restart.

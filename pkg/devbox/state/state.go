@@ -28,8 +28,6 @@ type ClusterMode string
 const (
 	// ModeK3s is a k3s server the CLI runs as its own systemd unit (Linux).
 	ModeK3s ClusterMode = "k3s"
-	// ModeLima is a Lima VM the CLI created, with k3s inside (macOS).
-	ModeLima ClusterMode = "lima"
 	// ModeExisting is a cluster the user pointed the CLI at with --existing-cluster.
 	ModeExisting ClusterMode = "existing"
 )
@@ -48,16 +46,15 @@ type State struct {
 	KVM  bool   `json:"kvm,omitempty"`
 	// KVMProbed tells a KVM that's absent from one that wasn't checked (up --skip-checks).
 	KVMProbed bool `json:"kvmProbed,omitempty"`
+	// AgentInstalled is set once this setup installed the deployment operator, so up tells its own operator from
+	// one another Console registration put on the cluster.
+	AgentInstalled bool `json:"agentInstalled,omitempty"`
 
 	K3s       *K3s       `json:"k3s,omitempty"`
-	Lima      *Lima      `json:"lima,omitempty"`
 	Project   *Project   `json:"project,omitempty"`
 	Cluster   *Cluster   `json:"cluster,omitempty"`
 	Substrate *Substrate `json:"substrate,omitempty"`
 	Runners   []Runner   `json:"runners,omitempty"`
-	// Marker is the device name in the kube-system/plural-devbox marker this setup wrote, kept until down deletes
-	// the marker, so an interrupted down can still tell the marker is this setup's.
-	Marker string `json:"marker,omitempty"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -68,10 +65,6 @@ type K3s struct {
 	ConfigPath string `json:"configPath"`
 	DataDir    string `json:"dataDir"`
 	Version    string `json:"version"`
-}
-
-type Lima struct {
-	Instance string `json:"instance"`
 }
 
 type Project struct {

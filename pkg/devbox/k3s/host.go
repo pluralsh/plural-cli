@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -24,29 +23,6 @@ type Host struct {
 	OtherServer string
 	// BadMounts are /proc/mounts lines the kubelet can't parse (it expects 6 fields and refuses to start otherwise).
 	BadMounts []string
-	// WSL is set on Windows Subsystem for Linux, whose disk is a virtual disk on a Windows drive.
-	WSL bool
-	// WindowsDrives are the free space of the Windows drives WSL mounts (drvfs), by mount point.
-	WindowsDrives map[string]uint64
-}
-
-// Warnings are things that don't stop the cluster but can hurt it later.
-func (h Host) Warnings() []string {
-	if !h.WSL {
-		return nil
-	}
-	msg := "this is WSL: the free space Linux reports is the virtual disk's, not the Windows drive the distro's .vhdx lives on, " +
-		"and that disk only grows. Devbox images, snapshots and caches need 20GB or more on it, and WSL crashes when that drive fills up. " +
-		"Check the drive holding the distro (`wsl --list --verbose`, then its folder), and consider `wsl --manage <distro> --set-sparse true` so freed space goes back to Windows."
-	var drives []string
-	for mount, free := range h.WindowsDrives {
-		drives = append(drives, fmt.Sprintf("%s %.0fGB free", mount, float64(free)/(1<<30)))
-	}
-	if len(drives) > 0 {
-		sort.Strings(drives)
-		msg += " Windows drives: " + strings.Join(drives, ", ") + "."
-	}
-	return []string{msg}
 }
 
 // Inspect reads the host.
@@ -57,10 +33,6 @@ func Inspect() Host {
 	}
 	if mounts, err := os.ReadFile("/proc/mounts"); err == nil {
 		h.BadMounts = UnparseableMounts(string(mounts))
-		if version, err := os.ReadFile("/proc/version"); err == nil && IsWSL(string(version)) {
-			h.WSL = true
-			h.WindowsDrives = windowsDriveSpace(string(mounts))
-		}
 	}
 	if h.Systemd {
 		h.UnitActive = unitActive(Unit)
@@ -99,33 +71,6 @@ func (h Host) Problems() []string {
 			fix = "it's Docker Desktop's WSL integration; run `sudo umount /Docker/host` (Docker Desktop mounts it again when it restarts)"
 		}
 		out = append(out, fmt.Sprintf("the mount at %s has spaces in its options, so the kubelet can't parse /proc/mounts and won't start: %s.", m, fix))
-	}
-	return out
-}
-
-// IsWSL reports whether /proc/version is a WSL kernel's.
-func IsWSL(procVersion string) bool {
-	return strings.Contains(strings.ToLower(procVersion), "microsoft")
-}
-
-// DrvfsMounts returns the mount points of the Windows drives WSL mounts (9p drvfs mounts like /mnt/c).
-func DrvfsMounts(mounts string) []string {
-	var out []string
-	for _, line := range strings.Split(mounts, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 6 && fields[2] == "9p" && strings.Contains(fields[3], "aname=drvfs") && strings.HasPrefix(fields[1], "/mnt/") {
-			out = append(out, fields[1])
-		}
-	}
-	return out
-}
-
-func windowsDriveSpace(mounts string) map[string]uint64 {
-	out := map[string]uint64{}
-	for _, mount := range DrvfsMounts(mounts) {
-		if free, ok := freeBytes(mount); ok {
-			out[mount] = free
-		}
 	}
 	return out
 }

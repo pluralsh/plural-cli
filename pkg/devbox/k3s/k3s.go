@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -127,12 +128,19 @@ write-kubeconfig-mode: "0600"
 disable:
   - traefik
   - servicelb
+# One node needs no overlay: host-gw doesn't open flannel's unauthenticated VXLAN port (UDP 8472) on the host.
+flannel-backend: host-gw
 `, DataDir, KubeconfigPath)
 }
 
-// RenderUnit is the systemd unit for k3sPath, modelled on the one k3s's installer writes.
-func RenderUnit(k3sPath string) string {
+// ownerPrefix starts the unit's line naming the user whose devbox setup it is.
+const ownerPrefix = "# Owner: uid "
+
+// RenderUnit is the systemd unit for k3sPath, modelled on the one k3s's installer writes. It records the uid of the
+// user whose setup it is: the unit is machine-wide, and only that user's up and down --purge may use or remove it.
+func RenderUnit(k3sPath string, owner int) string {
 	return fmt.Sprintf(`# Written by plural devbox up. Remove it with plural devbox down --purge.
+`+ownerPrefix+`%d
 [Unit]
 Description=Plural devbox cluster (k3s)
 Documentation=https://docs.plural.sh
@@ -159,7 +167,26 @@ ExecStartPre=-/sbin/modprobe overlay
 # systemd makes it shared on most hosts; WSL doesn't.
 ExecStartPre=-/bin/mount --make-rshared /
 ExecStart=%s server --config %s
-`, k3sPath, ConfigPath)
+`, owner, k3sPath, ConfigPath)
+}
+
+// UnitOwner reads the uid recorded in the installed unit; ok is false when there's no unit or no owner line.
+func UnitOwner() (uid int, ok bool) {
+	data, err := os.ReadFile(UnitPath)
+	if err != nil {
+		return 0, false
+	}
+	return ownerOf(string(data))
+}
+
+func ownerOf(unit string) (uid int, ok bool) {
+	for _, line := range strings.Split(unit, "\n") {
+		if rest, found := strings.CutPrefix(line, ownerPrefix); found {
+			uid, err := strconv.Atoi(strings.TrimSpace(rest))
+			return uid, err == nil
+		}
+	}
+	return 0, false
 }
 
 // RenderSysctl persists the sysctls the gVisor sandbox needs (loopback pod-to-pod networking).
@@ -206,14 +233,16 @@ func writeFile(description, path, mode, content string) []Step {
 	}
 }
 
-// InstallSteps set up and start the CLI's k3s unit.
-func InstallSteps(k3sPath string) []Step {
+// InstallSteps set up and start the CLI's k3s unit, owned by uid owner.
+func InstallSteps(k3sPath string, owner int) []Step {
 	steps := []Step{
+		// Another user may have installed it since up checked: never overwrite their unit.
+		{Description: "check " + Unit + " isn't installed yet", Args: []string{"sh", "-c", "[ ! -e " + UnitPath + " ] || { echo '" + Unit + " was installed meanwhile; re-run plural devbox up' >&2; exit 1; }"}},
 		{Description: "create " + ConfigDir, Args: []string{"install", "-d", "-m", "0755", ConfigDir}},
 		{Description: "create " + StateDir, Args: []string{"install", "-d", "-m", "0700", StateDir}},
 	}
 	steps = append(steps, writeFile("write the k3s config "+ConfigPath, ConfigPath, "0644", RenderConfig())...)
-	steps = append(steps, writeFile("write the systemd unit "+UnitPath+", which runs "+k3sPath+" as root", UnitPath, "0644", RenderUnit(k3sPath))...)
+	steps = append(steps, writeFile("write the systemd unit "+UnitPath+", which runs "+k3sPath+" as root", UnitPath, "0644", RenderUnit(k3sPath, owner))...)
 	steps = append(steps, writeFile("persist the gVisor sysctls in "+SysctlPath, SysctlPath, "0644", RenderSysctl())...)
 	return append(steps,
 		Step{Description: "apply the gVisor sysctls", Args: []string{"sysctl", "-q", "-p", SysctlPath}},
@@ -227,24 +256,6 @@ func StartSteps() []Step {
 	return []Step{{Description: "start " + Unit, Args: []string{"systemctl", "enable", "--now", Unit}}}
 }
 
-// UnitOutdated reports whether the installed unit differs from what this CLI version writes for k3sPath, so a
-// re-run carries fixes to the unit (like the shared / mount) to existing devices.
-func UnitOutdated(k3sPath string) bool {
-	installed, err := os.ReadFile(UnitPath)
-	return err != nil || string(installed) != RenderUnit(k3sPath)
-}
-
-// UpdateUnitSteps rewrite the unit and restart k3s. KillMode=process keeps the cluster's pods running meanwhile.
-func UpdateUnitSteps(k3sPath string) []Step {
-	steps := writeFile("update the systemd unit "+UnitPath+", which runs "+k3sPath+" as root", UnitPath, "0644", RenderUnit(k3sPath))
-	return append(steps,
-		Step{Description: "reload systemd", Args: []string{"systemctl", "daemon-reload"}},
-		Step{Description: "restart " + Unit + " (running pods keep running)", Args: []string{"systemctl", "restart", Unit}},
-	)
-}
-
-// CopyKubeconfigSteps give the invoking user their own 0600 copy of the root-owned kubeconfig k3s writes, rather
-// than making that one world-readable.
 // ReadKubeconfigStep reads the root-owned kubeconfig k3s writes. Root only reads it: the CLI writes the user's copy
 // itself (WriteUserFile), so root never creates files in a directory the user controls.
 func ReadKubeconfigStep() Step {
@@ -283,7 +294,8 @@ func PurgeSteps(otherCluster bool) []Step {
 		steps = append(steps, Step{Description: "remove the cluster's network devices, iptables rules and remaining mounts", Args: []string{"sh", "-c", sharedCleanup}})
 	}
 	return append(steps,
-		Step{Description: "remove the unit, config, sysctls and cluster data", Args: []string{"rm", "-rf", UnitPath, ConfigDir, SysctlPath, StateDir}},
+		// --one-file-system: a mount the cleanup couldn't remove stops the delete instead of being descended into.
+		Step{Description: "remove the unit, config, sysctls and cluster data", Args: []string{"rm", "-rf", "--one-file-system", UnitPath, ConfigDir, SysctlPath, StateDir}},
 		Step{Description: "reload systemd", Args: []string{"systemctl", "daemon-reload"}},
 	)
 }

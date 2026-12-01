@@ -47,10 +47,12 @@ func TestRenderConfig(t *testing.T) {
 	assert.Equal(t, k3s.KubeconfigPath, cfg["write-kubeconfig"])
 	assert.Equal(t, "0600", cfg["write-kubeconfig-mode"])
 	assert.Equal(t, []any{"traefik", "servicelb"}, cfg["disable"])
+	assert.Equal(t, "host-gw", cfg["flannel-backend"])
 }
 
 func TestRenderUnit(t *testing.T) {
-	unit := k3s.RenderUnit("/usr/local/bin/k3s")
+	unit := k3s.RenderUnit("/usr/local/bin/k3s", 1000)
+	assert.Contains(t, unit, "\n# Owner: uid 1000\n")
 	assert.Contains(t, unit, "ExecStart=/usr/local/bin/k3s server --config "+k3s.ConfigPath+"\n")
 	assert.Contains(t, unit, "Type=notify")
 	assert.Contains(t, unit, "Delegate=yes")
@@ -59,7 +61,7 @@ func TestRenderUnit(t *testing.T) {
 }
 
 func TestInstallSteps(t *testing.T) {
-	steps := k3s.InstallSteps("/usr/local/bin/k3s")
+	steps := k3s.InstallSteps("/usr/local/bin/k3s", 1000)
 
 	var written []string
 	for _, s := range steps {
@@ -109,7 +111,8 @@ func TestPurgeStepsOnlyRemoveTheCLIsFiles(t *testing.T) {
 		var removed []string
 		for _, s := range steps {
 			if s.Args[0] == "rm" {
-				removed = append(removed, s.Args[2:]...)
+				assert.Equal(t, []string{"rm", "-rf", "--one-file-system"}, s.Args[:3])
+				removed = append(removed, s.Args[3:]...)
 			}
 			// Never another install's paths.
 			joined := strings.Join(s.Args, " ")
@@ -143,7 +146,7 @@ func TestPurgeStepsSpareAnotherCluster(t *testing.T) {
 
 func TestPrinter(t *testing.T) {
 	var out bytes.Buffer
-	require.NoError(t, k3s.RunAll(k3s.Printer{Out: &out}, k3s.InstallSteps("/usr/local/bin/k3s")))
+	require.NoError(t, k3s.RunAll(k3s.Printer{Out: &out}, k3s.InstallSteps("/usr/local/bin/k3s", 1000)))
 	assert.Contains(t, out.String(), "# write the systemd unit "+k3s.UnitPath+", which runs /usr/local/bin/k3s as root\nsudo tee "+k3s.UnitPath+" <<'EOF'\n")
 	assert.Contains(t, out.String(), "sudo systemctl enable --now "+k3s.Unit)
 }
@@ -188,30 +191,6 @@ func TestStepStringQuotesForTheShell(t *testing.T) {
 
 	quoted := k3s.Step{Args: []string{"echo", "it's"}}
 	assert.Equal(t, `sudo echo 'it'\''s'`, quoted.String())
-}
-
-func TestUpdateUnitSteps(t *testing.T) {
-	steps := k3s.UpdateUnitSteps("/usr/local/bin/k3s")
-	assert.Equal(t, []string{"tee", k3s.UnitPath}, steps[0].Args)
-	assert.Equal(t, k3s.RenderUnit("/usr/local/bin/k3s"), steps[0].Stdin)
-	assert.Equal(t, []string{"systemctl", "restart", k3s.Unit}, steps[len(steps)-1].Args)
-}
-
-func TestWSL(t *testing.T) {
-	assert.True(t, k3s.IsWSL("Linux version 6.18.58.1-microsoft-standard-WSL2 (root@...)"))
-	assert.False(t, k3s.IsWSL("Linux version 5.15.148-tegra (buildbrain@mobile-u64)"))
-
-	mounts := "/dev/sdc / ext4 rw 0 0\n" +
-		`C:\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\;symlinkroot=/mnt/ 0 0` + "\n" +
-		`E:\134 /mnt/e 9p rw,noatime,aname=drvfs;path=E:\;symlinkroot=/mnt/ 0 0` + "\n" +
-		"none /mnt/wslg tmpfs rw 0 0\n"
-	assert.Equal(t, []string{"/mnt/c", "/mnt/e"}, k3s.DrvfsMounts(mounts))
-
-	assert.Empty(t, k3s.Host{}.Warnings())
-	w := k3s.Host{WSL: true, WindowsDrives: map[string]uint64{"/mnt/e": 37 << 30}}.Warnings()
-	require.Len(t, w, 1)
-	assert.Contains(t, w[0], "virtual disk")
-	assert.Contains(t, w[0], "/mnt/e 37GB free")
 }
 
 func TestInstallGuidance(t *testing.T) {
