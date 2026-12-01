@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -374,7 +375,7 @@ func lookupCloudSQLCPUQuotaByList(ctx context.Context, client *cloudquotas.Clien
 	it := client.ListQuotaInfos(ctx, &cloudquotaspb.ListQuotaInfosRequest{Parent: parent})
 	for {
 		info, err := it.Next()
-		if err == iterator.Done {
+		if errors.Is(err, iterator.Done) {
 			return 0, fmt.Errorf("no Cloud SQL CPU quota info found")
 		}
 		if err != nil {
