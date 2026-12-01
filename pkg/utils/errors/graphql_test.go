@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Yamashou/gqlgenc/clientv2"
+	consoleclientv2 "github.com/gqlgo/gqlgenc/clientv2"
 	"github.com/stretchr/testify/assert"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 
@@ -44,6 +45,23 @@ func TestGraphQL(t *testing.T) {
 			assert.Same(t, original, preserved)
 		})
 	}
+}
+
+// The console client is generated with gqlgo/gqlgenc, whose ErrorResponse is a different type.
+func TestGraphQLConsoleClient(t *testing.T) {
+	response := &consoleclientv2.ErrorResponse{GqlErrors: &gqlerror.List{{Message: "project name has already been taken"}}}
+	got := clierrors.GraphQL(fmt.Errorf("creating project: %w", response))
+	assert.EqualError(t, got, "creating project: project name has already been taken")
+	var preserved *consoleclientv2.ErrorResponse
+	assert.ErrorAs(t, got, &preserved)
+	assert.Same(t, response, preserved)
+
+	network := &consoleclientv2.ErrorResponse{NetworkError: &consoleclientv2.HTTPError{Code: 502}}
+	assert.EqualError(t, clierrors.GraphQL(network), "HTTP 502 Bad Gateway")
+
+	parsed, ok := clierrors.AsErrorResponse(response)
+	assert.True(t, ok)
+	assert.Equal(t, response.GqlErrors, parsed.GqlErrors)
 }
 
 func TestGraphQLUnchanged(t *testing.T) {

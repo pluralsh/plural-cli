@@ -221,6 +221,36 @@ func (_m *ConsoleClient) CreateNotificationSinks(attr client.NotificationSinkAtt
 	return r0, r1
 }
 
+// CreateGlobalService provides a mock function with given fields: attributes
+func (_m *ConsoleClient) CreateGlobalService(attributes client.GlobalServiceAttributes) (*client.GlobalServiceFragment, error) {
+	ret := _m.Called(attributes)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateGlobalService")
+	}
+
+	var r0 *client.GlobalServiceFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(client.GlobalServiceAttributes) (*client.GlobalServiceFragment, error)); ok {
+		return rf(attributes)
+	}
+	if rf, ok := ret.Get(0).(func(client.GlobalServiceAttributes) *client.GlobalServiceFragment); ok {
+		r0 = rf(attributes)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.GlobalServiceFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(client.GlobalServiceAttributes) error); ok {
+		r1 = rf(attributes)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // CreatePipelineContext provides a mock function with given fields: id, attrs
 func (_m *ConsoleClient) CreatePipelineContext(id string, attrs client.PipelineContextAttributes) (*client.PipelineContextFragment, error) {
 	ret := _m.Called(id, attrs)
@@ -244,6 +274,36 @@ func (_m *ConsoleClient) CreatePipelineContext(id string, attrs client.PipelineC
 
 	if rf, ok := ret.Get(1).(func(string, client.PipelineContextAttributes) error); ok {
 		r1 = rf(id, attrs)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// CreateProject provides a mock function with given fields: attributes
+func (_m *ConsoleClient) CreateProject(attributes client.ProjectAttributes) (*client.ProjectFragment, error) {
+	ret := _m.Called(attributes)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateProject")
+	}
+
+	var r0 *client.ProjectFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(client.ProjectAttributes) (*client.ProjectFragment, error)); ok {
+		return rf(attributes)
+	}
+	if rf, ok := ret.Get(0).(func(client.ProjectAttributes) *client.ProjectFragment); ok {
+		r0 = rf(attributes)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.ProjectFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(client.ProjectAttributes) error); ok {
+		r1 = rf(attributes)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -445,6 +505,42 @@ func (_m *ConsoleClient) DeleteClusterService(serviceId string) (*client.DeleteS
 	}
 
 	return r0, r1
+}
+
+// DeleteGlobalService provides a mock function with given fields: id
+func (_m *ConsoleClient) DeleteGlobalService(id string) error {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteGlobalService")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string) error); ok {
+		r0 = rf(id)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// DeleteProject provides a mock function with given fields: id
+func (_m *ConsoleClient) DeleteProject(id string) error {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteProject")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string) error); ok {
+		r0 = rf(id)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
 }
 
 // DeleteProviderCredentials provides a mock function with given fields: id
@@ -654,6 +750,36 @@ func (_m *ConsoleClient) GetDeployToken(clusterId *string, clusterName *string) 
 
 	if rf, ok := ret.Get(1).(func(*string, *string) error); ok {
 		r1 = rf(clusterId, clusterName)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// GetGlobalServiceByName provides a mock function with given fields: name
+func (_m *ConsoleClient) GetGlobalServiceByName(name string) (*client.GlobalServiceFragment, error) {
+	ret := _m.Called(name)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetGlobalServiceByName")
+	}
+
+	var r0 *client.GlobalServiceFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*client.GlobalServiceFragment, error)); ok {
+		return rf(name)
+	}
+	if rf, ok := ret.Get(0).(func(string) *client.GlobalServiceFragment); ok {
+		r0 = rf(name)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.GlobalServiceFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(name)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1074,6 +1200,36 @@ func (_m *ConsoleClient) ListNotificationSinks(after *string, first *int64) (*cl
 
 	if rf, ok := ret.Get(1).(func(*string, *int64) error); ok {
 		r1 = rf(after, first)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListProjectClusters provides a mock function with given fields: projectID, tags
+func (_m *ConsoleClient) ListProjectClusters(projectID string, tags map[string]string) ([]*client.ClusterFragment, error) {
+	ret := _m.Called(projectID, tags)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListProjectClusters")
+	}
+
+	var r0 []*client.ClusterFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, map[string]string) ([]*client.ClusterFragment, error)); ok {
+		return rf(projectID, tags)
+	}
+	if rf, ok := ret.Get(0).(func(string, map[string]string) []*client.ClusterFragment); ok {
+		r0 = rf(projectID, tags)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*client.ClusterFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, map[string]string) error); ok {
+		r1 = rf(projectID, tags)
 	} else {
 		r1 = ret.Error(1)
 	}

@@ -1,10 +1,9 @@
 package errors
 
 import (
-	"errors"
 	"strings"
 
-	client "github.com/Yamashou/gqlgenc/clientv2"
+	clierrors "github.com/pluralsh/plural-cli/pkg/utils/errors"
 )
 
 func Like(err error, msg string) bool {
@@ -12,8 +11,7 @@ func Like(err error, msg string) bool {
 		return false
 	}
 
-	errorResponse := new(client.ErrorResponse)
-	ok := errors.As(err, &errorResponse)
+	errorResponse, ok := clierrors.AsErrorResponse(err)
 	if !ok {
 		return false
 	}
@@ -21,7 +19,12 @@ func Like(err error, msg string) bool {
 	return isLike(errorResponse, msg)
 }
 
-func isLike(err *client.ErrorResponse, msg string) bool {
+// NotFound reports whether Console answered that the requested object doesn't exist.
+func NotFound(err error) bool {
+	return Like(err, "not found") || Like(err, "could not find")
+}
+
+func isLike(err *clierrors.ErrorResponse, msg string) bool {
 	if err == nil || err.GqlErrors == nil {
 		return false
 	}

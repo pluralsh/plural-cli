@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Yamashou/gqlgenc/clientv2"
+	consoleclientv2 "github.com/gqlgo/gqlgenc/clientv2"
 	consoleclient "github.com/pluralsh/console/go/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,7 +60,8 @@ func TestClientErrorMessages(t *testing.T) {
 			assert.Equal(t, tt.status != 502, consoleerrors.Like(err, "handle"))
 			_, err = consoleClient.ListClusters()
 			assert.EqualError(t, err, "ListClusters: "+tt.want)
-			var response *clientv2.ErrorResponse
+			// The console client is generated with gqlgo/gqlgenc.
+			var response *consoleclientv2.ErrorResponse
 			assert.ErrorAs(t, err, &response)
 			assert.Equal(t, tt.status != 502, consoleerrors.Like(err, "handle"))
 		})
