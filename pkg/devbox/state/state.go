@@ -55,6 +55,9 @@ type State struct {
 	Cluster   *Cluster   `json:"cluster,omitempty"`
 	Substrate *Substrate `json:"substrate,omitempty"`
 	Runners   []Runner   `json:"runners,omitempty"`
+	// Marker is the device name in the kube-system/plural-devbox marker this setup wrote, kept until down deletes
+	// the marker, so an interrupted down can still tell the marker is this setup's.
+	Marker string `json:"marker,omitempty"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`

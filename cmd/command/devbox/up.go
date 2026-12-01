@@ -176,7 +176,8 @@ func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.St
 	if err != nil {
 		return err
 	}
-	st.Cluster = cluster
+	// The marker is recorded before it's written, so down can clear it even if writing it was interrupted.
+	st.Cluster, st.Marker = cluster, handle
 	if err := st.Save(); err != nil {
 		return err
 	}

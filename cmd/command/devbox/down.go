@@ -54,8 +54,9 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		}
 	}
 
-	// The registration this machine made, before Console cleanup forgets it: only its marker is this setup's.
-	registered := clusterHandleOf(st)
+	// The marker this setup wrote, recorded apart from the registration so a down interrupted after Console
+	// cleanup can still clear it. States from before that record fall back to the registration.
+	registered := firstOf(st.Marker, clusterHandleOf(st))
 	if err := p.removeFromConsole(c, st, purge); err != nil {
 		return err
 	}
@@ -63,7 +64,12 @@ func (p *Plural) handleDown(c *cli.Context) error {
 	// The cluster stays unless purged, so a later up reuses it; drop the marker so that up isn't refused.
 	if !purge || st.Mode == state.ModeExisting {
 		if err := clearMarker(st, registered); err != nil {
-			utils.Warn("Couldn't remove the kube-system/plural-devbox marker: %v\n", err)
+			utils.Warn("Couldn't remove the kube-system/plural-devbox marker: %v; plural devbox down retries it\n", err)
+		} else if st.Marker != "" {
+			st.Marker = ""
+			if err := st.Save(); err != nil {
+				return err
+			}
 		}
 	}
 
