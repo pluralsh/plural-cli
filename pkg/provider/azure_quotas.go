@@ -159,13 +159,23 @@ func buildAzureQuotaDemands(usage azureQuotaUsage, cloud bool) []azureQuotaDeman
 			requested: azureMgmtDSv3vCPUs, severity: severityRequired,
 		}),
 		withAzureUsage(usage, azureQuotaDemand{
+			name: "Total regional vCPUs (autoscaling headroom)", usageNames: []string{"cores"},
+			requested: azureMgmtMaxDSv3vCPUs, severity: severityRequired,
+			guidance: "configured max size of the management node pools",
+		}),
+		withAzureUsage(usage, azureQuotaDemand{
+			name: "Total regional vCPUs (blue/green headroom)", usageNames: []string{"cores"},
+			requested: azureMgmtUpgradeDSv3, severity: severityRequired,
+			guidance: "worst-case overlap during blue/green node pool upgrades",
+		}),
+		withAzureUsage(usage, azureQuotaDemand{
 			name: "Standard DSv3 Family vCPUs (autoscaling headroom)", usageNames: []string{"standardDSv3Family"},
-			requested: azureMgmtMaxDSv3vCPUs, severity: severityWarning,
+			requested: azureMgmtMaxDSv3vCPUs, severity: severityRequired,
 			guidance: "configured max size of the management node pools",
 		}),
 		withAzureUsage(usage, azureQuotaDemand{
 			name: "Standard DSv3 Family vCPUs (blue/green headroom)", usageNames: []string{"standardDSv3Family"},
-			requested: azureMgmtUpgradeDSv3, severity: severityWarning,
+			requested: azureMgmtUpgradeDSv3, severity: severityRequired,
 			guidance: "worst-case overlap during blue/green node pool upgrades",
 		}),
 		withAzureUsage(usage, azureQuotaDemand{

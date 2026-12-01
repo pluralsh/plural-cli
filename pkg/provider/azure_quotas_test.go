@@ -44,14 +44,18 @@ func TestBuildAzureQuotaDemandsRequired(t *testing.T) {
 	}
 
 	expectRequired := map[string]float64{
-		"Standard DSv3 Family vCPUs":        azureMgmtDSv3vCPUs,
-		"Total regional vCPUs":              azureMgmtDSv3vCPUs,
-		"Virtual networks":                  azureMgmtVNets,
-		"Standard public IP addresses":      azureSelfHostPublicIPs,
-		"Standard load balancers":           azureSelfHostLBs,
-		"Storage accounts":                  1,
-		"AKS managed clusters":              1,
-		"PostgreSQL Flexible Server vCores": azurePostgresHAvCores,
+		"Standard DSv3 Family vCPUs":                        azureMgmtDSv3vCPUs,
+		"Standard DSv3 Family vCPUs (autoscaling headroom)": azureMgmtMaxDSv3vCPUs,
+		"Standard DSv3 Family vCPUs (blue/green headroom)":  azureMgmtUpgradeDSv3,
+		"Total regional vCPUs":                              azureMgmtDSv3vCPUs,
+		"Total regional vCPUs (autoscaling headroom)":       azureMgmtMaxDSv3vCPUs,
+		"Total regional vCPUs (blue/green headroom)":        azureMgmtUpgradeDSv3,
+		"Virtual networks":                                  azureMgmtVNets,
+		"Standard public IP addresses":                      azureSelfHostPublicIPs,
+		"Standard load balancers":                           azureSelfHostLBs,
+		"Storage accounts":                                  1,
+		"AKS managed clusters":                              1,
+		"PostgreSQL Flexible Server vCores":                 azurePostgresHAvCores,
 	}
 	for name, want := range expectRequired {
 		if got, ok := required[name]; !ok {
@@ -63,6 +67,9 @@ func TestBuildAzureQuotaDemandsRequired(t *testing.T) {
 
 	if warnings["Virtual networks (incl. core-infra)"] != azureCoreInfraVNets {
 		t.Fatalf("core-infra VNet warning = %v", warnings["Virtual networks (incl. core-infra)"])
+	}
+	if _, ok := required["Standard DSv3 Family vCPUs (autoscaling headroom)"]; !ok {
+		t.Fatal("autoscaling headroom should be required")
 	}
 }
 
