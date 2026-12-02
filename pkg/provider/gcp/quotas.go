@@ -219,11 +219,19 @@ func buildGCPQuotaDemands(usage gcpQuotaUsage, cloud bool) []gcpQuotaDemand {
 	}
 
 	if !cloud {
+		sqlSeverity := severityRequired
+		sqlGuidance := "db-custom-4-8192 with REGIONAL HA (primary + standby)"
+		if usage.sqlCPUsLimit <= 0 {
+			// Cloud Quotas API is optional; without it we still check usage-side
+			// compute quotas and warn instead of blocking the whole preflight.
+			sqlSeverity = severityWarning
+			sqlGuidance = "could not resolve limit — enable cloudquotas.googleapis.com to enforce this check"
+		}
 		demands = append(demands, gcpQuotaDemand{
 			name: "Cloud SQL CPUs", metric: "sqladmin.googleapis.com/cpus",
 			usage: usage.sqlCPUs, requested: gcpCloudSQLHAVcpus, limit: usage.sqlCPUsLimit,
-			severity: severityRequired,
-			guidance: "db-custom-4-8192 with REGIONAL HA (primary + standby)",
+			severity: sqlSeverity,
+			guidance: sqlGuidance,
 		})
 	}
 
@@ -256,9 +264,6 @@ func collectGCPQuotaUsage(ctx context.Context, projectID, region string, cloud b
 		case quotaMetricN2CPUs:
 			usage.n2CPUs = used
 			usage.n2CPUsLimit = limit
-		case quotaMetricNetworks:
-			usage.networks = used
-			usage.networksLimit = limit
 		case quotaMetricInUseAddrs:
 			usage.inUseAddresses = used
 			usage.inUseAddrLimit = limit
@@ -268,17 +273,49 @@ func collectGCPQuotaUsage(ctx context.Context, projectID, region string, cloud b
 		}
 	}
 
+	// NETWORKS is a project-wide quota; it is not present on region responses.
+	if err := fillProjectNetworkQuota(ctx, projectID, &usage); err != nil {
+		return usage, err
+	}
+
 	if cloud {
 		return usage, nil
 	}
 
-	sqlUsage, sqlLimit, err := collectCloudSQLCPUs(ctx, projectID, region)
+	sqlUsage, err := sumCloudSQLInstanceCPUs(ctx, projectID, region)
 	if err != nil {
-		return usage, err
+		return usage, fmt.Errorf("list cloud sql instances: %w", err)
 	}
 	usage.sqlCPUs = sqlUsage
-	usage.sqlCPUsLimit = sqlLimit
+
+	sqlLimit, err := lookupCloudSQLCPUQuota(ctx, projectID, region)
+	if err != nil {
+		utils.Warn("Skipping Cloud SQL CPU quota limit check: %v\n", err)
+	} else {
+		usage.sqlCPUsLimit = sqlLimit
+	}
 	return usage, nil
+}
+
+func fillProjectNetworkQuota(ctx context.Context, projectID string, usage *gcpQuotaUsage) error {
+	projectsClient, err := compute.NewProjectsRESTClient(ctx)
+	if err != nil {
+		return fmt.Errorf("create projects client: %w", err)
+	}
+	defer projectsClient.Close()
+
+	projectInfo, err := projectsClient.Get(ctx, &computepb.GetProjectRequest{Project: projectID})
+	if err != nil {
+		return fmt.Errorf("get project %s: %w", projectID, err)
+	}
+	for _, quota := range projectInfo.GetQuotas() {
+		if quota.GetMetric() == quotaMetricNetworks {
+			usage.networks = quota.GetUsage()
+			usage.networksLimit = quota.GetLimit()
+			return nil
+		}
+	}
+	return nil
 }
 
 func countRegionZones(zoneURLs []string) int {
@@ -289,19 +326,6 @@ func countRegionZones(zoneURLs []string) int {
 		}
 	}
 	return count
-}
-
-func collectCloudSQLCPUs(ctx context.Context, projectID, region string) (usage, limit float64, err error) {
-	usage, err = sumCloudSQLInstanceCPUs(ctx, projectID, region)
-	if err != nil {
-		return 0, 0, fmt.Errorf("list cloud sql instances: %w", err)
-	}
-
-	limit, err = lookupCloudSQLCPUQuota(ctx, projectID, region)
-	if err != nil {
-		return usage, 0, fmt.Errorf("lookup cloud sql cpu quota: %w", err)
-	}
-	return usage, limit, nil
 }
 
 func sumCloudSQLInstanceCPUs(ctx context.Context, projectID, region string) (float64, error) {

@@ -80,6 +80,27 @@ func TestBuildGCPQuotaDemandsRequired(t *testing.T) {
 	}
 }
 
+func TestBuildGCPQuotaDemandsSQLUnresolvedIsWarning(t *testing.T) {
+	usage := gcpQuotaUsage{
+		zones:          3,
+		n2CPUsLimit:    72,
+		networksLimit:  5,
+		inUseAddrLimit: 8,
+		disksLimitGiB:  2048,
+		sqlCPUsLimit:   0, // Cloud Quotas API unavailable
+	}
+	for _, d := range buildGCPQuotaDemands(usage, false) {
+		if d.name != "Cloud SQL CPUs" {
+			continue
+		}
+		if d.severity != severityWarning {
+			t.Fatalf("unresolved SQL limit severity=%v, want warning", d.severity)
+		}
+		return
+	}
+	t.Fatal("missing Cloud SQL CPUs demand")
+}
+
 func TestBuildGCPQuotaDemandsCloudSkipsSQLAndLowersIPs(t *testing.T) {
 	usage := gcpQuotaUsage{zones: 3, n2CPUsLimit: 72, networksLimit: 5, inUseAddrLimit: 8, disksLimitGiB: 2048}
 	for _, d := range buildGCPQuotaDemands(usage, true) {
