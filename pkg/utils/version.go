@@ -5,7 +5,7 @@ import (
 	"sort"
 
 	semverlib "github.com/Masterminds/semver/v3"
-	"github.com/google/go-github/v45/github"
+	"github.com/pluralsh/plural-cli/pkg/githubapi"
 )
 
 type Versions []*semverlib.Version
@@ -23,17 +23,14 @@ func (s Versions) Less(i, j int) bool {
 }
 
 func CheckLatestVersion(currentVersion string) {
-	client := github.NewClient(nil)
-	releases, _, err := client.Repositories.ListReleases(context.Background(), "pluralsh", "plural-cli", &github.ListOptions{
-		Page:    0,
-		PerPage: 10,
-	})
+	client := &githubapi.Client{}
+	releases, err := client.Releases(context.Background(), "pluralsh", "plural-cli")
 	if err != nil {
 		return
 	}
 	versions := make(Versions, 0, len(releases))
 	for _, r := range releases {
-		v, err := semverlib.NewVersion(*r.TagName)
+		v, err := semverlib.NewVersion(r.TagName)
 		if err != nil {
 			return
 		}
