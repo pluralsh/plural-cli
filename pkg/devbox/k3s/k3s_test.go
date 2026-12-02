@@ -122,7 +122,7 @@ func removedBy(t *testing.T, s k3s.Step) []string {
 func TestPurgeStepsOnlyRemoveTheCLIsFiles(t *testing.T) {
 	for _, other := range []bool{false, true} {
 		steps := k3s.PurgeSteps(other)
-		var removed []string
+		removed := make([]string, 0, 5)
 		for _, s := range steps {
 			removed = append(removed, removedBy(t, s)...)
 			// Never another install's paths.
