@@ -9,6 +9,11 @@ func Apply(template *PrTemplate) error {
 		return err
 	}
 
+	// after Lua, which can change the spec, and before anything is written
+	if err := validateRegexes(template.Spec.Updates, template.Context); err != nil {
+		return err
+	}
+
 	if err := applyVendoring(template, template.Context); err != nil {
 		return err
 	}
