@@ -79,6 +79,10 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		utils.Warn("Not finished: %s; run plural devbox down again later\n", pending)
 		return nil
 	}
+	if st.Project != nil {
+		// RemoveProjectIfCreated kept it and said why.
+		return nil
+	}
 	utils.Success("This machine is no longer a devbox device. Its cluster is still running; plural devbox down --purge deletes it, plural devbox up registers it again\n")
 	return nil
 }
@@ -134,8 +138,10 @@ func (p *Plural) removeFromConsole(c *cli.Context, st *state.State, purge bool) 
 		}
 		st.Cluster = nil
 	}
-	b.RemoveProjectIfCreated(st.Project)
-	st.Project = nil
+	// A project Console didn't delete stays recorded, so a later down retries it.
+	if b.RemoveProjectIfCreated(st.Project) {
+		st.Project = nil
+	}
 	return st.Save()
 }
 

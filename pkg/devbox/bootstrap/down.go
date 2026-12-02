@@ -116,13 +116,15 @@ func (b *Bootstrapper) RemoveCluster(ctx context.Context, cluster *state.Cluster
 
 // RemoveProjectIfCreated deletes the project when this CLI created it and its cluster is gone. Console refuses while
 // anything else lives in it, such as another device, which leaves the project to whoever removes the last of those.
-func (b *Bootstrapper) RemoveProjectIfCreated(project *state.Project) {
+// It reports whether the project is gone or was never this CLI's to delete.
+func (b *Bootstrapper) RemoveProjectIfCreated(project *state.Project) bool {
 	if project == nil || !project.Created {
-		return
+		return true
 	}
 	if err := b.Console.DeleteProject(project.ID); err != nil && !consoleerrors.NotFound(err) {
-		utils.Warn("Kept project %s: %v. Delete it in Console once it's empty.\n", project.Name, err)
-		return
+		utils.Warn("Kept project %s: %v. Run down again, or delete it in Console once it's empty.\n", project.Name, err)
+		return false
 	}
 	b.logf("Deleted project %s", project.Name)
+	return true
 }

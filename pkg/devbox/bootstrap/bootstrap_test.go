@@ -283,15 +283,15 @@ func TestRemoveSubstrateIfLast(t *testing.T) {
 
 func TestRemoveProjectOnlyIfCreated(t *testing.T) {
 	b, client, _ := newBootstrapper(t)
-	b.RemoveProjectIfCreated(&state.Project{ID: "p1", Name: "team"})
+	assert.True(t, b.RemoveProjectIfCreated(&state.Project{ID: "p1", Name: "team"}))
 	client.AssertNotCalled(t, "DeleteProject", mock.Anything)
 
 	// Console refuses while another device is in it: that's left to the project's last device.
 	client.On("DeleteProject", "p2").Return(errors.New("there is an active cluster in this project"))
-	b.RemoveProjectIfCreated(&state.Project{ID: "p2", Name: "mine", Created: true})
+	assert.False(t, b.RemoveProjectIfCreated(&state.Project{ID: "p2", Name: "mine", Created: true}))
 
 	client.On("DeleteProject", "p3").Return(nil)
-	b.RemoveProjectIfCreated(&state.Project{ID: "p3", Name: "mine", Created: true})
+	assert.True(t, b.RemoveProjectIfCreated(&state.Project{ID: "p3", Name: "mine", Created: true}))
 	client.AssertCalled(t, "DeleteProject", "p3")
 }
 
