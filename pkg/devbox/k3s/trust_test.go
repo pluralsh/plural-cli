@@ -40,3 +40,10 @@ func TestOwnerOf(t *testing.T) {
 	_, ok = ownerOf("[Unit]\nDescription=k3s\n")
 	assert.False(t, ok)
 }
+
+func TestIsShim(t *testing.T) {
+	assert.True(t, isShim(DataDir+"/data/abc123/bin/containerd-shim-runc-v2"))
+	assert.False(t, isShim("/var/lib/rancher/k3s/data/abc123/bin/containerd-shim-runc-v2"))
+	assert.False(t, isShim(DataDir+"/data/abc123/bin/containerd"))
+	assert.False(t, isShim(DataDir+"/data/bin/containerd-shim-runc-v2"))
+}

@@ -42,11 +42,15 @@ func (p *Plural) handleStop(c *cli.Context) error {
 	if _, err := localCluster(); err != nil {
 		return err
 	}
-	if !k3s.Inspect().UnitActive {
+	// The steps are safe to repeat, so an interrupted stop that left containers behind finishes here.
+	active := k3s.Inspect().UnitActive
+	if !active && !k3s.ShimsRunning() {
 		utils.Success("The devbox cluster is already stopped\n")
 		return nil
 	}
-	utils.Warn("Running devboxes stop without suspending; suspend the ones you're using in Console first.\n")
+	if active {
+		utils.Warn("Running devboxes stop without suspending; suspend the ones you're using in Console first.\n")
+	}
 	if err := rootRunner(c, k3s.StopSteps(skipSharedCleanup())); err != nil {
 		if errors.Is(err, errPrinted) {
 			return nil

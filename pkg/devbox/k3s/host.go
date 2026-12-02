@@ -92,6 +92,31 @@ func UnparseableMounts(mounts string) []string {
 	return out
 }
 
+// ShimsRunning reports whether containerd shims from the unit's k3s still run, as after a stop interrupted before
+// it killed them: the unit's KillMode=process leaves them, and their containers, running.
+func ShimsRunning() bool {
+	procs, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, p := range procs {
+		cmdline, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if isShim(strings.SplitN(string(cmdline), "\x00", 2)[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isShim(exe string) bool {
+	rest, ok := strings.CutPrefix(exe, DataDir+"/data/")
+	if !ok {
+		return false
+	}
+	_, bin, ok := strings.Cut(rest, "/")
+	return ok && strings.HasPrefix(bin, "bin/containerd-shim")
+}
+
 func pid1IsSystemd() bool {
 	comm, err := os.ReadFile("/proc/1/comm")
 	return err == nil && strings.TrimSpace(string(comm)) == "systemd"
