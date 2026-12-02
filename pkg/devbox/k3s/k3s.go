@@ -29,6 +29,8 @@ const (
 	DataDir  = StateDir + "/k3s"
 	// SysctlPath persists the sysctls gVisor needs across reboots.
 	SysctlPath = "/etc/sysctl.d/90-plural-devbox.conf"
+	// SubstrateDir is where Agent Substrate keeps devboxes' data, snapshots and images on the host, outside the data dir.
+	SubstrateDir = "/var/lib/ate"
 
 	// PinnedVersion is the k3s release the install guidance names.
 	PinnedVersion = "v1.37.2+k3s1"
@@ -287,7 +289,7 @@ awk '$2 ~ "^` + StateDir + `(/|$)" {print $2}' /proc/self/mounts | sort -r | xar
 // /run/k3s, Agent Substrate's under /var/lib/ate, the CNI and flannel devices, kube-proxy's iptables rules), like k3s-killall.sh. Another k3s or kubelet
 // on the host shares these, so it only runs when there's none.
 const sharedCleanup = `set -u
-awk '$2 ~ "^(/run/k3s|/var/lib/kubelet/pods|/var/lib/kubelet/plugins|/var/lib/ate)(/|$)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount -l || true
+awk '$2 ~ "^(/run/k3s|/var/lib/kubelet/pods|/var/lib/kubelet/plugins|` + SubstrateDir + `)(/|$)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount -l || true
 for link in cni0 flannel.1 flannel-v6.1 flannel-wg flannel-wg-v6; do ip link delete "$link" 2>/dev/null || true; done
 for save in iptables-save ip6tables-save; do
   restore="${save%-save}-restore"
@@ -313,11 +315,40 @@ func StopSteps(otherCluster bool) []Step {
 // otherCluster set (another k3s or kubelet is installed here), the host-wide cleanup is skipped so that cluster
 // keeps its mounts, network devices and iptables rules. Every step tolerates a previous, partial purge.
 func PurgeSteps(otherCluster bool) []Step {
+	data := []string{StateDir}
+	if !otherCluster {
+		// Another cluster may run Agent Substrate too, and its devboxes' data is there.
+		data = append(data, SubstrateDir)
+	}
 	return append(StopSteps(otherCluster),
-		// --one-file-system: a mount the cleanup couldn't remove stops the delete instead of being descended into.
-		Step{Description: "remove the unit, config, sysctls and cluster data", Args: []string{"rm", "-rf", "--one-file-system", UnitPath, ConfigDir, SysctlPath, StateDir}},
+		removeData("remove the cluster data", data...),
+		// The unit goes last: a purge that stops before this keeps it, so running it again still finds the cluster.
+		Step{Description: "remove the unit, config and sysctls", Args: []string{"rm", "-rf", UnitPath, ConfigDir, SysctlPath}},
 		Step{Description: "reload systemd", Args: []string{"systemctl", "daemon-reload"}},
 	)
+}
+
+// removeData deletes dirs, refusing while anything under them is still mounted: rm's --one-file-system only stops at
+// mounts of another filesystem, and would descend into a bind mount of the same one (a host path such as /home).
+func removeData(description string, dirs ...string) Step {
+	script := `set -eu
+if awk -v dirs="$*" 'BEGIN { n = split(dirs, d, " ") } { for (i = 1; i <= n; i++) if ($2 == d[i] || index($2, d[i] "/") == 1) found = 1 } END { exit !found }' /proc/self/mounts; then
+  echo "still mounted under $*; not deleting it" >&2
+  exit 1
+fi
+rm -rf --one-file-system "$@"
+`
+	return Step{Description: description, Args: append([]string{"sh", "-c", script, "sh"}, dirs...)}
+}
+
+// SharedLeftovers are the commands that finish a purge which spared another cluster: unmount what k3s left at its
+// fixed paths and delete Agent Substrate's data. Only right when the other cluster isn't running and doesn't run
+// Agent Substrate.
+func SharedLeftovers() []Step {
+	return []Step{
+		{Description: "unmount the pod and Agent Substrate mounts", Args: []string{"sh", "-c", `awk '$2 ~ "^(/run/k3s|/var/lib/kubelet/pods|/var/lib/kubelet/plugins|` + SubstrateDir + `)(/|$)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount -l`}},
+		removeData("delete Agent Substrate's data", SubstrateDir),
+	}
 }
 
 // OtherClusterInstalled reports whether another k3s, RKE2 or kubelet is installed here, running or not.

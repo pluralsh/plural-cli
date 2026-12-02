@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,22 +106,85 @@ func TestWriteUserFile(t *testing.T) {
 	assert.ErrorContains(t, k3s.WriteUserFile(filepath.Join(linked, "kubeconfig"), []byte("x")), "symlink")
 }
 
+// removedBy returns what a step deletes: an rm's operands, or the directories a guarded data removal gets.
+func removedBy(t *testing.T, s k3s.Step) []string {
+	switch {
+	case s.Args[0] == "rm":
+		assert.Equal(t, []string{"rm", "-rf"}, s.Args[:2])
+		return s.Args[2:]
+	case s.Args[0] == "sh" && len(s.Args) > 4:
+		assert.Contains(t, s.Args[2], "rm -rf --one-file-system")
+		return s.Args[4:]
+	}
+	return nil
+}
+
 func TestPurgeStepsOnlyRemoveTheCLIsFiles(t *testing.T) {
 	for _, other := range []bool{false, true} {
 		steps := k3s.PurgeSteps(other)
 		var removed []string
 		for _, s := range steps {
-			if s.Args[0] == "rm" {
-				assert.Equal(t, []string{"rm", "-rf", "--one-file-system"}, s.Args[:3])
-				removed = append(removed, s.Args[3:]...)
-			}
+			removed = append(removed, removedBy(t, s)...)
 			// Never another install's paths.
 			joined := strings.Join(s.Args, " ")
 			assert.NotContains(t, joined, "/var/lib/rancher")
 			assert.NotContains(t, joined, "/etc/rancher")
 		}
-		assert.ElementsMatch(t, []string{k3s.UnitPath, k3s.ConfigDir, k3s.SysctlPath, k3s.StateDir}, removed)
+		want := []string{k3s.UnitPath, k3s.ConfigDir, k3s.SysctlPath, k3s.StateDir}
+		if !other {
+			// Agent Substrate's data goes too, unless another cluster may be using it.
+			want = append(want, k3s.SubstrateDir)
+		}
+		assert.ElementsMatch(t, want, removed)
+
+		// The unit goes after the data, so a purge that stops part-way still finds the cluster when run again.
+		unit, data := -1, -1
+		for i, s := range steps {
+			for _, r := range removedBy(t, s) {
+				switch r {
+				case k3s.UnitPath:
+					unit = i
+				case k3s.StateDir:
+					data = i
+				}
+			}
+		}
+		assert.Less(t, data, unit)
 	}
+}
+
+// TestPurgeRefusesMountedData runs the data removal with a stand-in rm: a directory with a mount under it is never
+// handed to rm, since --one-file-system wouldn't stop at a bind mount of the same filesystem.
+func TestPurgeRefusesMountedData(t *testing.T) {
+	var step k3s.Step
+	for _, s := range k3s.PurgeSteps(false) {
+		if s.Args[0] == "sh" && len(s.Args) > 4 {
+			step = s
+		}
+	}
+	require.NotEmpty(t, step.Args)
+
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "rm.log")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "rm"), []byte("#!/bin/sh\necho \"$@\" >> "+log+"\n"), 0o755))
+	run := func(dirs ...string) error {
+		cmd := exec.Command("sh", append([]string{"-c", step.Args[2], "sh"}, dirs...)...)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		return cmd.Run()
+	}
+
+	// /proc is a mount point, and /sys has mounts under it.
+	for _, dir := range []string{"/proc", "/sys"} {
+		assert.Error(t, run(t.TempDir(), dir))
+		_, err := os.Stat(log)
+		assert.True(t, os.IsNotExist(err), "rm ran for %s", dir)
+	}
+
+	free := t.TempDir()
+	require.NoError(t, run(free, free+"-other"))
+	got, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Equal(t, "-rf --one-file-system "+free+" "+free+"-other\n", string(got))
 }
 
 func TestStopStepsScriptsParse(t *testing.T) {
@@ -160,6 +224,7 @@ func TestPurgeStepsSpareAnotherCluster(t *testing.T) {
 	assert.NotContains(t, shared, "ip link delete")
 	assert.NotContains(t, shared, "/var/lib/kubelet")
 	assert.NotContains(t, shared, "/run/k3s")
+	assert.NotContains(t, shared, k3s.SubstrateDir)
 	// The unit stop tolerates a previous, partial purge.
 	assert.Contains(t, shared, "|| true")
 }
@@ -205,7 +270,7 @@ func TestStepStringQuotesForTheShell(t *testing.T) {
 		out, err := exec.Command("sh", "-c", "set -- "+strings.TrimPrefix(step.String(), "sudo ")+`; printf '%s\n' "$#"; printf '%s' "$3"`).Output()
 		require.NoError(t, err)
 		count, script, _ := strings.Cut(string(out), "\n")
-		assert.Equal(t, "3", count)
+		assert.Equal(t, strconv.Itoa(len(step.Args)), count)
 		assert.Equal(t, step.Args[2], script)
 	}
 
@@ -219,4 +284,13 @@ func TestInstallGuidance(t *testing.T) {
 	assert.Contains(t, g, "k3s v1.32.3+k3s1 is installed")
 	assert.Contains(t, g, "INSTALL_K3S_VERSION="+k3s.PinnedVersion)
 	assert.Contains(t, g, "INSTALL_K3S_SKIP_START=true")
+}
+
+func TestSharedLeftovers(t *testing.T) {
+	steps := k3s.SharedLeftovers()
+	require.Len(t, steps, 2)
+	out, err := exec.Command("sh", "-n", "-c", steps[0].Args[2]).CombinedOutput()
+	assert.NoError(t, err, string(out))
+	assert.Contains(t, steps[0].Args[2], k3s.SubstrateDir)
+	assert.Equal(t, []string{k3s.SubstrateDir}, removedBy(t, steps[1]))
 }

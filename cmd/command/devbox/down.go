@@ -162,10 +162,18 @@ func purgeLocal(c *cli.Context, st *state.State) error {
 	}
 	switch st.Mode {
 	case state.ModeK3s:
-		if err := rootRunner(c, k3s.PurgeSteps(skipSharedCleanup())); err != nil {
+		// Decided once, before the purge removes the unit it looks for.
+		skip := skipSharedCleanup()
+		spared := skip && k3s.UnitInstalled()
+		if err := rootRunner(c, k3s.PurgeSteps(skip)); err != nil {
 			return err
 		}
 		utils.Success("Deleted the k3s cluster\n")
+		if spared {
+			utils.Warn("Another Kubernetes cluster is installed or serving on this machine, so the pod mounts under /var/lib/kubelet and /run/k3s, and Agent Substrate's data in %s, were left for it. "+
+				"If it isn't running and doesn't run Agent Substrate, remove them with:\n", k3s.SubstrateDir)
+			_ = k3s.RunAll(k3s.Printer{Out: os.Stdout}, k3s.SharedLeftovers())
+		}
 	case state.ModeExisting:
 		// Console only drains the cluster's services; the operator this setup installed stays unless removed here.
 		if st.AgentInstalled {
