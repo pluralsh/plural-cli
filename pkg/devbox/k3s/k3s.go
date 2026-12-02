@@ -262,18 +262,22 @@ func ReadKubeconfigStep() Step {
 	return Step{Description: "read the cluster's kubeconfig " + KubeconfigPath, Args: []string{"cat", KubeconfigPath}}
 }
 
+// UnitCgroup is the unit's cgroup (v2, which the host check requires), where KillMode=process leaves its container
+// shims. k3s may run them from a data dir other than its own (/var/lib/rancher/k3s/data), so their path doesn't tell.
+const UnitCgroup = "/sys/fs/cgroup/system.slice/" + Unit
+
 // ownCleanup stops what KillMode=process leaves running (this cluster's container shims) and unmounts what lives
 // under the CLI's own state directory.
 const ownCleanup = `set -u
-# Every container shim and everything under it, killed like k3s-killall.sh does: a shim that's only signalled exits
-# and leaves its containers running.
+# Every process left in the unit's cgroup (its container shims) and everything under it, killed like k3s-killall.sh
+# does: a shim that's only signalled exits and leaves its containers running.
 descendants() {
   for pid in "$@"; do
     echo "$pid"
     descendants $(ps -e -o ppid= -o pid= | awk -v p="$pid" '$1 == p {print $2}')
   done
 }
-shims=$(ps -e -o pid= -o args= | awk '$2 ~ "^` + DataDir + `/data/[^/]*/bin/containerd-shim" {print $1}')
+shims=$(cat ` + UnitCgroup + `/cgroup.procs 2>/dev/null)
 [ -z "$shims" ] || kill -9 $(descendants $shims) 2>/dev/null || true
 sleep 2
 awk '$2 ~ "^` + StateDir + `(/|$)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount -l || true
