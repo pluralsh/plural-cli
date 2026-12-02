@@ -128,7 +128,10 @@ func ensureK3s(ctx context.Context, c *cli.Context, st *state.State, userKubecon
 		steps, version = k3s.InstallSteps(bin.Path, os.Getuid()), bin.Version
 	}
 
+	// A cluster this run (re)starts must report Ready again, not by the condition stored before it stopped.
+	var startedAt time.Time
 	if len(steps) > 0 {
+		startedAt = time.Now()
 		// Once the user agreed, record the cluster (and where its kubeconfig goes) before changing the host, so a run
 		// that fails or stops part-way can still be cleaned up with down --purge (its steps tolerate what wasn't
 		// created). A cancelled prompt records nothing.
@@ -177,7 +180,7 @@ func ensureK3s(ctx context.Context, c *cli.Context, st *state.State, userKubecon
 		return err
 	}
 	utils.Highlight("Waiting for the node to become ready...\n")
-	return bootstrap.WaitNodeReady(ctx, client, 5*time.Minute)
+	return bootstrap.WaitNodeReady(ctx, client, startedAt, 5*time.Minute)
 }
 
 // ownUnit refuses the installed k3s unit when it's another user's devbox cluster: the unit is machine-wide, and using

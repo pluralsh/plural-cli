@@ -265,16 +265,25 @@ func ReadKubeconfigStep() Step {
 // ownCleanup stops what KillMode=process leaves running (this cluster's container shims) and unmounts what lives
 // under the CLI's own state directory.
 const ownCleanup = `set -u
-pkill -f '` + DataDir + `/data/[^/]*/bin/containerd-shim' || true
+# Every container shim and everything under it, killed like k3s-killall.sh does: a shim that's only signalled exits
+# and leaves its containers running.
+descendants() {
+  for pid in "$@"; do
+    echo "$pid"
+    descendants $(ps -e -o ppid= -o pid= | awk -v p="$pid" '$1 == p {print $2}')
+  done
+}
+shims=$(ps -e -o pid= -o args= | awk '$2 ~ "^` + DataDir + `/data/[^/]*/bin/containerd-shim" {print $1}')
+[ -z "$shims" ] || kill -9 $(descendants $shims) 2>/dev/null || true
 sleep 2
 awk '$2 ~ "^` + StateDir + `(/|$)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount -l || true
 `
 
 // sharedCleanup removes what k3s keeps at fixed paths whatever its data dir (pod mounts under /var/lib/kubelet and
-// /run/k3s, the CNI and flannel devices, kube-proxy's iptables rules), like k3s-killall.sh. Another k3s or kubelet
+// /run/k3s, Agent Substrate's under /var/lib/ate, the CNI and flannel devices, kube-proxy's iptables rules), like k3s-killall.sh. Another k3s or kubelet
 // on the host shares these, so it only runs when there's none.
 const sharedCleanup = `set -u
-awk '$2 ~ "^(/run/k3s|/var/lib/kubelet/pods|/var/lib/kubelet/plugins)(/|$)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount -l || true
+awk '$2 ~ "^(/run/k3s|/var/lib/kubelet/pods|/var/lib/kubelet/plugins|/var/lib/ate)(/|$)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount -l || true
 for link in cni0 flannel.1 flannel-v6.1 flannel-wg flannel-wg-v6; do ip link delete "$link" 2>/dev/null || true; done
 for save in iptables-save ip6tables-save; do
   restore="${save%-save}-restore"
@@ -282,10 +291,10 @@ for save in iptables-save ip6tables-save; do
 done
 `
 
-// PurgeSteps stop the unit and remove everything the CLI wrote as root, including the cluster's data. With
-// otherCluster set (another k3s or kubelet is installed here), the host-wide cleanup is skipped so that cluster
-// keeps its mounts, network devices and iptables rules. Every step tolerates a previous, partial purge.
-func PurgeSteps(otherCluster bool) []Step {
+// StopSteps stop the unit and everything it left running (KillMode=process keeps containers up), and keep it from
+// starting at boot, like k3s-killall.sh: the cluster's data stays, and StartSteps bring it back. With otherCluster
+// set, the host-wide cleanup is skipped. Every step tolerates a cluster that's already stopped.
+func StopSteps(otherCluster bool) []Step {
 	steps := []Step{
 		{Description: "stop " + Unit, Args: []string{"sh", "-c", "systemctl disable --now " + Unit + " 2>/dev/null || true"}},
 		{Description: "stop the cluster's containers and unmount its volumes", Args: []string{"sh", "-c", ownCleanup}},
@@ -293,7 +302,14 @@ func PurgeSteps(otherCluster bool) []Step {
 	if !otherCluster {
 		steps = append(steps, Step{Description: "remove the cluster's network devices, iptables rules and remaining mounts", Args: []string{"sh", "-c", sharedCleanup}})
 	}
-	return append(steps,
+	return steps
+}
+
+// PurgeSteps stop the unit and remove everything the CLI wrote as root, including the cluster's data. With
+// otherCluster set (another k3s or kubelet is installed here), the host-wide cleanup is skipped so that cluster
+// keeps its mounts, network devices and iptables rules. Every step tolerates a previous, partial purge.
+func PurgeSteps(otherCluster bool) []Step {
+	return append(StopSteps(otherCluster),
 		// --one-file-system: a mount the cleanup couldn't remove stops the delete instead of being descended into.
 		Step{Description: "remove the unit, config, sysctls and cluster data", Args: []string{"rm", "-rf", "--one-file-system", UnitPath, ConfigDir, SysctlPath, StateDir}},
 		Step{Description: "reload systemd", Args: []string{"systemctl", "daemon-reload"}},

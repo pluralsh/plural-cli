@@ -5,6 +5,7 @@ import (
 
 	"github.com/urfave/cli"
 
+	"github.com/pluralsh/plural-cli/pkg/devbox/k3s"
 	"github.com/pluralsh/plural-cli/pkg/devbox/kubeconfig"
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
 	"github.com/pluralsh/plural-cli/pkg/utils"
@@ -29,7 +30,11 @@ func (p *Plural) handleStatus(_ *cli.Context) error {
 	}
 	fmt.Printf("Mode:       %s\n", st.Mode)
 	if st.K3s != nil {
-		fmt.Printf("k3s:        %s (%s)\n", st.K3s.Unit, st.K3s.Version)
+		running := "stopped (plural devbox start)"
+		if k3s.Inspect().UnitActive {
+			running = "running"
+		}
+		fmt.Printf("k3s:        %s (%s), %s\n", st.K3s.Unit, st.K3s.Version, running)
 	}
 	if st.Arch != "" {
 		fmt.Printf("Node:       %s, KVM %t\n", st.Arch, st.KVM)

@@ -76,6 +76,24 @@ func (p *Plural) commands() []cli.Command {
 			Action: p.handleUp,
 		},
 		{
+			Name:  "stop",
+			Usage: "stops this machine's devbox cluster to free its CPU and memory, keeping all its data",
+			Flags: []cli.Flag{
+				cli.BoolFlag{Name: "print-root-steps", Usage: "print the commands that need root instead of running them"},
+				cli.BoolFlag{Name: "yes", Usage: "don't ask before running commands with sudo"},
+			},
+			Action: p.handleStop,
+		},
+		{
+			Name:  "start",
+			Usage: "starts this machine's devbox cluster again after plural devbox stop",
+			Flags: []cli.Flag{
+				cli.BoolFlag{Name: "print-root-steps", Usage: "print the commands that need root instead of running them"},
+				cli.BoolFlag{Name: "yes", Usage: "don't ask before running commands with sudo"},
+			},
+			Action: p.handleStart,
+		},
+		{
 			Name:   "status",
 			Usage:  "shows this machine's devbox setup",
 			Action: p.handleStatus,

@@ -17,8 +17,9 @@ import (
 // DevboxRunners is the deployment operator's cluster-scoped DevboxRunner resource.
 var DevboxRunners = schema.GroupVersionResource{Group: "deployments.plural.sh", Version: "v1alpha1", Resource: "devboxrunners"}
 
-// WaitNodeReady waits for the cluster's node to report Ready.
-func WaitNodeReady(ctx context.Context, client kubernetes.Interface, timeout time.Duration) error {
+// WaitNodeReady waits for the cluster's node to report Ready. With since set, its kubelet must also have renewed its
+// node lease after since: a restarted cluster's stored Ready condition is the one from before it stopped.
+func WaitNodeReady(ctx context.Context, client kubernetes.Interface, since time.Time, timeout time.Duration) error {
 	return wait.PollUntilContextTimeout(ctx, 3*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
 		nodes, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 		if err != nil {
@@ -27,13 +28,21 @@ func WaitNodeReady(ctx context.Context, client kubernetes.Interface, timeout tim
 		}
 		for _, n := range nodes.Items {
 			for _, c := range n.Status.Conditions {
-				if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue {
+				if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue && renewedSince(ctx, client, n.Name, since) {
 					return true, nil
 				}
 			}
 		}
 		return false, nil
 	})
+}
+
+func renewedSince(ctx context.Context, client kubernetes.Interface, node string, since time.Time) bool {
+	if since.IsZero() {
+		return true
+	}
+	lease, err := client.CoordinationV1().Leases(corev1.NamespaceNodeLease).Get(ctx, node, metav1.GetOptions{})
+	return err == nil && lease.Spec.RenewTime != nil && lease.Spec.RenewTime.After(since)
 }
 
 // RunnerStatus reads a DevboxRunner's Ready condition: whether it exists, is ready, and its message.

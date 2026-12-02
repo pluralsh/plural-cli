@@ -63,6 +63,11 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		}
 	}
 
+	// Without --purge, Console removes the cluster through its agent, which a stopped cluster doesn't run.
+	if !purge && st.Mode == state.ModeK3s && st.Cluster != nil && k3s.UnitInstalled() && !k3s.Inspect().UnitActive {
+		return errors.New("the devbox cluster is stopped, and Console needs it running to remove its services; " +
+			"run plural devbox start first, or plural devbox down --purge to delete it")
+	}
 	if err := p.removeFromConsole(c, st, purge); err != nil {
 		return err
 	}

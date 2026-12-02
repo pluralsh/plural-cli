@@ -123,6 +123,26 @@ func TestPurgeStepsOnlyRemoveTheCLIsFiles(t *testing.T) {
 	}
 }
 
+func TestStopStepsScriptsParse(t *testing.T) {
+	for _, s := range k3s.StopSteps(false) {
+		if s.Args[0] == "sh" {
+			out, err := exec.Command("sh", "-n", "-c", s.Args[2]).CombinedOutput()
+			assert.NoError(t, err, string(out))
+		}
+	}
+	// Containers outlive a shim that's only signalled: stop kills each shim's whole process tree.
+	assert.Contains(t, k3s.StopSteps(false)[1].Args[2], "kill -9 $(descendants $shims)")
+}
+
+func TestStopStepsKeepTheData(t *testing.T) {
+	for _, other := range []bool{false, true} {
+		for _, s := range k3s.StopSteps(other) {
+			assert.NotEqual(t, "rm", s.Args[0], "stop keeps the cluster's files")
+		}
+	}
+	assert.Contains(t, k3s.StopSteps(false)[0].Args[2], "systemctl disable --now "+k3s.Unit)
+}
+
 func TestPurgeStepsSpareAnotherCluster(t *testing.T) {
 	joined := func(steps []k3s.Step) string {
 		var b strings.Builder
