@@ -6,15 +6,15 @@ import (
 	"time"
 
 	"github.com/AlecAivazis/survey/v2"
-	"github.com/google/go-github/v45/github"
 	"github.com/pluralsh/oauth"
+	"github.com/pluralsh/plural-cli/pkg/githubapi"
 	"golang.org/x/oauth2"
 
 	"github.com/pluralsh/plural-cli/pkg/utils"
 )
 
 type Github struct {
-	Client *github.Client
+	Client *githubapi.Client
 }
 
 func (gh *Github) Init() error {
@@ -33,38 +33,38 @@ func (gh *Github) Init() error {
 		&oauth2.Token{AccessToken: accessToken.Token},
 	)
 	tc := oauth2.NewClient(ctx, ts)
-	gh.Client = github.NewClient(tc)
+	gh.Client = &githubapi.Client{HTTP: tc}
 	return nil
 }
 
 func (gh *Github) Setup() (con Context, err error) {
 	ctx := context.Background()
-	user, _, err := gh.Client.Users.Get(ctx, "")
+	user, err := gh.Client.User(ctx)
 	if err != nil {
 		return
 	}
 
-	emails, _, err := gh.Client.Users.ListEmails(ctx, &github.ListOptions{PerPage: 10})
+	emails, err := gh.Client.Emails(ctx)
 	if err != nil {
 		return
 	}
 
 	for _, email := range emails {
-		if *email.Primary {
-			con.email = *email.Email
+		if email.Primary {
+			con.email = email.Email
 		}
 	}
 
-	orgs, _, err := gh.Client.Organizations.List(ctx, "", &github.ListOptions{PerPage: 10})
+	orgs, err := gh.Client.Organizations(ctx)
 	if err != nil {
 		return
 	}
 
 	orgNames := make([]string, len(orgs), len(orgs)+1)
 	for i, o := range orgs {
-		orgNames[i] = *o.Login
+		orgNames[i] = o.Login
 	}
-	orgNames = append(orgNames, *user.Login)
+	orgNames = append(orgNames, user.Login)
 
 	org := ""
 	prompt := &survey.Select{
@@ -81,7 +81,7 @@ func (gh *Github) Setup() (con Context, err error) {
 	}
 
 	owner := org
-	if owner == *user.Login {
+	if owner == user.Login {
 		owner = ""
 	}
 	repoName, err := repoName()
@@ -89,22 +89,14 @@ func (gh *Github) Setup() (con Context, err error) {
 		return
 	}
 	utils.Highlight("\ncreating github repository %s/%s...\n", org, repoName)
-	repo, _, err := gh.Client.Repositories.Create(ctx, owner, &github.Repository{
-		Name:     github.String(repoName),
-		Private:  github.Bool(true),
-		AutoInit: github.Bool(true),
-	})
+	repo, err := gh.Client.CreateRepository(ctx, owner, repoName)
 	if err != nil {
 		return
 	}
 
 	utils.Highlight("Setting up a read-write deploy key for this repo...\n")
 	for i := 0; i < 3; i++ {
-		_, _, err = gh.Client.Repositories.CreateKey(ctx, org, *repo.Name, &github.Key{
-			Key:      github.String(pub),
-			Title:    github.String("plural key"),
-			ReadOnly: github.Bool(false),
-		})
+		err = gh.Client.CreateKey(ctx, org, repo.Name, pub)
 		if err == nil {
 			break
 		}
@@ -119,15 +111,15 @@ func (gh *Github) Setup() (con Context, err error) {
 
 	con.pub = pub
 	con.priv = priv
-	con.username = *user.Login
-	con.url = *repo.SSHURL
+	con.username = user.Login
+	con.url = repo.SSHURL
 	con.repoName = repoName
 	return
 }
 
 func (gh *Github) StarPluralGitHubRep() error {
 	ctx := context.Background()
-	starred, _, err := gh.Client.Activity.IsStarred(ctx, "pluralsh", "plural")
+	starred, err := gh.Client.IsStarred(ctx, "pluralsh", "plural")
 	if err != nil {
 		return err
 	}
@@ -141,7 +133,7 @@ func (gh *Github) StarPluralGitHubRep() error {
 			return err
 		}
 		if proceed {
-			_, err := gh.Client.Activity.Star(ctx, "pluralsh", "plural")
+			err := gh.Client.Star(ctx, "pluralsh", "plural")
 			if err != nil {
 				return err
 			}
