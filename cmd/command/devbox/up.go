@@ -56,7 +56,7 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	}
 
 	// 2. Checks.
-	report, err := preflight.Run(ctx, dev.kube, preflight.Options{Sandbox: c.String("sandbox"), SkipProbe: c.Bool("skip-checks"), SubstrateInstalled: st.Substrate != nil})
+	report, err := preflight.Run(ctx, dev.kube, preflight.Options{Sandbox: c.String("sandbox"), SkipProbe: c.Bool("skip-checks")})
 	if err != nil {
 		return err
 	}

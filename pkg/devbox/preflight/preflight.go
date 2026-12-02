@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
 	"github.com/pluralsh/plural-cli/pkg/devbox/k3s"
 )
 
@@ -88,8 +89,6 @@ type Options struct {
 	Sandbox string
 	// SkipProbe skips the host probe pod, for clusters whose admission policy rejects it.
 	SkipProbe bool
-	// SubstrateInstalled is set on re-runs, once the project's Agent Substrate (with its own CloudNativePG) is here.
-	SubstrateInstalled bool
 }
 
 // Run checks the cluster behind client.
@@ -99,8 +98,7 @@ func Run(ctx context.Context, client kubernetes.Interface, opts Options) (*Repor
 	if err := checkVersion(r, client); err != nil {
 		return nil, err
 	}
-	// Once Agent Substrate runs here, the CloudNativePG it bundles is the one found.
-	if !opts.SubstrateInstalled && served(client, "postgresql.cnpg.io/v1", "clusters") {
+	if otherCNPG(ctx, client) {
 		r.add("CloudNativePG", Warn, "CloudNativePG is already installed, and Agent Substrate bundles its own operator; the two can conflict",
 			"Use a cluster without CloudNativePG, or uninstall it first.")
 	}
@@ -149,6 +147,22 @@ func checkVersion(r *Report, client kubernetes.Interface) error {
 	}
 	r.add("Kubernetes version", Pass, info.GitVersion, "")
 	return nil
+}
+
+// otherCNPG reports whether a CloudNativePG operator other than Agent Substrate's own runs here. CRDs alone don't
+// count: uninstalling Agent Substrate leaves its CRDs behind, and a reinstall reuses them. Without the right to list
+// Deployments, the CRDs are all there is to go on.
+func otherCNPG(ctx context.Context, client kubernetes.Interface) bool {
+	deploys, err := client.AppsV1().Deployments(metav1.NamespaceAll).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=cloudnative-pg"})
+	if err != nil {
+		return served(client, "postgresql.cnpg.io/v1", "clusters")
+	}
+	for _, d := range deploys.Items {
+		if d.Namespace != bootstrap.SubstrateNamespace {
+			return true
+		}
+	}
+	return false
 }
 
 func served(client kubernetes.Interface, groupVersion, resource string) bool {

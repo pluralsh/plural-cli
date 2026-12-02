@@ -6,12 +6,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/version"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
 )
 
 func node(name, arch, memory string, ready bool) *corev1.Node {
@@ -91,17 +97,31 @@ func TestRunNodeChecks(t *testing.T) {
 }
 
 func TestRunDetectsCNPG(t *testing.T) {
+	cnpg := func(namespace string) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "cnpg", Namespace: namespace, Labels: map[string]string{"app.kubernetes.io/name": "cloudnative-pg"}}}
+	}
+	run := func(client *fake.Clientset) Result {
+		r, err := Run(context.Background(), client, Options{SkipProbe: true})
+		require.NoError(t, err)
+		return find(r, "CloudNativePG")
+	}
+
+	// Agent Substrate's own operator, and CRDs a removed Agent Substrate left behind, aren't another CloudNativePG.
 	client := cluster(t, "v1.37.2", node("a", "amd64", "16Gi", true))
 	disc := client.Discovery().(*fakediscovery.FakeDiscovery)
 	disc.Resources = append(disc.Resources, &metav1.APIResourceList{GroupVersion: "postgresql.cnpg.io/v1", APIResources: []metav1.APIResource{{Name: "clusters"}}})
-	r, err := Run(context.Background(), client, Options{SkipProbe: true})
-	require.NoError(t, err)
-	assert.Equal(t, Warn, find(r, "CloudNativePG").Severity)
+	require.NoError(t, client.Tracker().Add(cnpg(bootstrap.SubstrateNamespace)))
+	assert.Empty(t, run(client).Check)
 
-	// Once Agent Substrate runs here, its own CloudNativePG is the one found.
-	r, err = Run(context.Background(), client, Options{SkipProbe: true, SubstrateInstalled: true})
-	require.NoError(t, err)
-	assert.Empty(t, find(r, "CloudNativePG").Check)
+	// An operator anywhere else is.
+	require.NoError(t, client.Tracker().Add(cnpg("cnpg-system")))
+	assert.Equal(t, Warn, run(client).Severity)
+
+	// Without the right to list Deployments, the CRDs decide.
+	client.PrependReactor("list", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(appsv1.Resource("deployments"), "", nil)
+	})
+	assert.Equal(t, Warn, run(client).Severity)
 }
 
 func TestParseProbe(t *testing.T) {
