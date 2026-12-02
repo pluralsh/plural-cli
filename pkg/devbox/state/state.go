@@ -36,6 +36,8 @@ const (
 type Charts struct {
 	URL           string `json:"url,omitempty"`
 	RunnerVersion string `json:"runnerVersion,omitempty"`
+	// SubstrateVersion is the agent-substrate chart version a new project's global service gets.
+	SubstrateVersion string `json:"substrateVersion,omitempty"`
 }
 
 type State struct {

@@ -199,7 +199,7 @@ func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.St
 
 // ensureServices ensures the project's substrate global service and, on a device without runners, the default one.
 func ensureServices(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, report *preflight.Report) error {
-	substrate, err := b.EnsureSubstrate(st.Project, c.String("substrate-version"))
+	substrate, err := b.EnsureSubstrate(st.Project, st.Charts.SubstrateVersion)
 	if err != nil {
 		return err
 	}
@@ -403,13 +403,17 @@ func clusterHandleOf(st *state.State) string {
 // charts is the chart repository and runner version to use: the flags when given, else what up or runner add last
 // used, else the defaults. So later runners, and an up without the flags, keep the repository the device uses.
 func charts(c *cli.Context, st *state.State) *state.Charts {
-	out := state.Charts{URL: c.String("charts-url"), RunnerVersion: c.String("runner-chart-version")}
+	// runner add has no --substrate-version, so it keeps the recorded one.
+	out := state.Charts{URL: c.String("charts-url"), RunnerVersion: c.String("runner-chart-version"), SubstrateVersion: c.String("substrate-version")}
 	if st.Charts != nil {
 		if !c.IsSet("charts-url") && st.Charts.URL != "" {
 			out.URL = st.Charts.URL
 		}
 		if !c.IsSet("runner-chart-version") && st.Charts.RunnerVersion != "" {
 			out.RunnerVersion = st.Charts.RunnerVersion
+		}
+		if !c.IsSet("substrate-version") && st.Charts.SubstrateVersion != "" {
+			out.SubstrateVersion = st.Charts.SubstrateVersion
 		}
 	}
 	return &out
