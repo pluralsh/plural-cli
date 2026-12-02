@@ -5,6 +5,7 @@ import (
 
 	"github.com/urfave/cli"
 
+	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
 	"github.com/pluralsh/plural-cli/pkg/devbox/k3s"
 	"github.com/pluralsh/plural-cli/pkg/devbox/kubeconfig"
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
@@ -64,7 +65,7 @@ func (p *Plural) handleStatus(_ *cli.Context) error {
 		if dyn != nil {
 			live = runnerStatus(ctx, dyn, r.Name)
 		}
-		fmt.Printf("  %-12s %-8s up to %d devboxes (%s CPU, %s)  %s\n", r.Name, r.SandboxClass, r.MaxInstances, r.WorkerCPU, r.WorkerMemory, live)
+		fmt.Printf("  %-12s %-8s %s (%s CPU, %s)  %s\n", r.Name, r.SandboxClass, bootstrap.Devboxes(r.MaxInstances), r.WorkerCPU, r.WorkerMemory, live)
 	}
 	return nil
 }

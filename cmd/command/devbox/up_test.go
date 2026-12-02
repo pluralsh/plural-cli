@@ -1,10 +1,14 @@
 package devbox
 
 import (
+	"flag"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli"
 
+	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
 )
 
@@ -30,4 +34,27 @@ func TestAutoSandbox(t *testing.T) {
 	unprobed.Runners = append(unprobed.Runners, state.Runner{Name: "c", SandboxClass: "gvisor"})
 	assert.Equal(t, "gvisor", autoSandbox(unprobed))
 	assert.Equal(t, "gvisor", autoSandbox(&state.State{}))
+}
+
+func TestCharts(t *testing.T) {
+	ctx := func(args ...string) *cli.Context {
+		set := flag.NewFlagSet("up", flag.ContinueOnError)
+		set.String("charts-url", bootstrap.ChartsRepository, "")
+		set.String("runner-chart-version", bootstrap.DefaultRunnerVersion, "")
+		require.NoError(t, set.Parse(args))
+		return cli.NewContext(nil, set, nil)
+	}
+	recorded := &state.State{Charts: &state.Charts{URL: "https://mirror.example/charts", RunnerVersion: "0.1.0-byod.1"}}
+
+	// A first up uses the defaults.
+	assert.Equal(t, &state.Charts{URL: bootstrap.ChartsRepository, RunnerVersion: bootstrap.DefaultRunnerVersion}, charts(ctx(), &state.State{}))
+	// runner add, and an up without the flags, keep what the device was set up from.
+	assert.Equal(t, recorded.Charts, charts(ctx(), recorded))
+	// Flags win.
+	assert.Equal(t, &state.Charts{URL: "oci://other", RunnerVersion: "0.1.0-byod.1"}, charts(ctx("--charts-url", "oci://other"), recorded))
+}
+
+func TestDevboxes(t *testing.T) {
+	assert.Equal(t, "1 devbox", bootstrap.Devboxes(1))
+	assert.Equal(t, "up to 5 devboxes", bootstrap.Devboxes(5))
 }

@@ -75,7 +75,8 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Agent: &agent{p: p}, Out: os.Stdout, ChartsURL: c.String("charts-url")}
+	st.Charts = charts(c, st)
+	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Agent: &agent{p: p}, Out: os.Stdout, ChartsURL: st.Charts.URL}
 	if err := registerDevice(ctx, b, st, dev, projectName, handle); err != nil {
 		return err
 	}
@@ -219,7 +220,7 @@ func ensureServices(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, 
 	if err != nil {
 		return err
 	}
-	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"))
+	record, err := b.EnsureRunner(st.Cluster, *runner, st.Charts.RunnerVersion)
 	if err != nil {
 		return err
 	}
@@ -397,4 +398,19 @@ func clusterHandleOf(st *state.State) string {
 		return ""
 	}
 	return st.Cluster.Handle
+}
+
+// charts is the chart repository and runner version to use: the flags when given, else what up or runner add last
+// used, else the defaults. So later runners, and an up without the flags, keep the repository the device uses.
+func charts(c *cli.Context, st *state.State) *state.Charts {
+	out := state.Charts{URL: c.String("charts-url"), RunnerVersion: c.String("runner-chart-version")}
+	if st.Charts != nil {
+		if !c.IsSet("charts-url") && st.Charts.URL != "" {
+			out.URL = st.Charts.URL
+		}
+		if !c.IsSet("runner-chart-version") && st.Charts.RunnerVersion != "" {
+			out.RunnerVersion = st.Charts.RunnerVersion
+		}
+	}
+	return &out
 }

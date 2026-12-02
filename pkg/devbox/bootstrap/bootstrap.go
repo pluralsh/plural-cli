@@ -253,7 +253,15 @@ func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version st
 	if err != nil {
 		return nil, fmt.Errorf("creating runner service %s: %w", name, err)
 	}
-	b.logf("Created runner %s (%s, up to %d devboxes at once)", r.Name, r.Sandbox, r.Plan.MaxInstances)
+	b.logf("Created runner %s (%s, %s at once)", r.Name, r.Sandbox, Devboxes(r.Plan.MaxInstances))
 	record.ServiceID = created.ID
 	return record, nil
+}
+
+// Devboxes is "up to n devboxes", or "1 devbox".
+func Devboxes(n int32) string {
+	if n == 1 {
+		return "1 devbox"
+	}
+	return fmt.Sprintf("up to %d devboxes", n)
 }

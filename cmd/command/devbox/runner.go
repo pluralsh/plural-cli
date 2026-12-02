@@ -91,8 +91,9 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 		return err
 	}
 
-	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Out: os.Stdout, ChartsURL: c.String("charts-url")}
-	record, err := b.EnsureRunner(st.Cluster, *runner, c.String("runner-chart-version"))
+	st.Charts = charts(c, st)
+	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Out: os.Stdout, ChartsURL: st.Charts.URL}
+	record, err := b.EnsureRunner(st.Cluster, *runner, st.Charts.RunnerVersion)
 	if err != nil {
 		return err
 	}
