@@ -26,6 +26,12 @@ type ConsoleClient interface {
 	AgentUrl(id string) (string, error)
 	ListClusters() (*consoleclient.ListClusters, error)
 	GetProject(name string) (*consoleclient.ProjectFragment, error)
+	CreateProject(attributes consoleclient.ProjectAttributes) (*consoleclient.ProjectFragment, error)
+	DeleteProject(id string) error
+	GetGlobalServiceByName(name string) (*consoleclient.GlobalServiceFragment, error)
+	CreateGlobalService(attributes consoleclient.GlobalServiceAttributes) (*consoleclient.GlobalServiceFragment, error)
+	DeleteGlobalService(id string) error
+	ListProjectClusters(projectID string, tags map[string]string) ([]*consoleclient.ClusterFragment, error)
 	GetCluster(clusterId, clusterName *string) (*consoleclient.ClusterFragment, error)
 	GetDeployToken(clusterId, clusterName *string) (string, error)
 	UpdateCluster(id string, attr consoleclient.ClusterUpdateAttributes) (*consoleclient.UpdateCluster, error)
@@ -94,7 +100,7 @@ func NewConsoleClient(token, url string) (ConsoleClient, error) {
 		url:    NormalizeUrl(url),
 		extUrl: NormalizeExtUrl(url),
 		token:  token,
-		client: consoleclient.NewClient(&httpClient, NormalizeUrl(url), nil, clierrors.GraphQLInterceptor, consoleclient.PersistedQueryInterceptor),
+		client: consoleclient.NewClient(&httpClient, NormalizeUrl(url), nil, clierrors.ConsoleGraphQLInterceptor, consoleclient.PersistedQueryInterceptor),
 		ctx:    context.Background(),
 	}, nil
 }

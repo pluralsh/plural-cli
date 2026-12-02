@@ -113,7 +113,7 @@ func CreateNewApp(plural *Plural) *cli.App {
 		cd.Command(plural.Plural, plural.HelmConfiguration),
 		config.Command(),
 		cryptocmd.Command(plural.Plural),
-		devbox.Command(),
+		devbox.Command(plural.Plural),
 		clone.Command(),
 		down.Command(),
 		edge.Command(plural.Plural, plural.HelmConfiguration),
