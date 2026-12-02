@@ -47,9 +47,11 @@ func TestCharts(t *testing.T) {
 	}
 	recorded := &state.State{Charts: &state.Charts{URL: "https://mirror.example/charts", RunnerVersion: "0.1.0-byod.1", SubstrateVersion: "0.1.2-byod.1"}}
 
-	// A first up uses the defaults.
-	assert.Equal(t, &state.Charts{URL: bootstrap.ChartsRepository, RunnerVersion: bootstrap.DefaultRunnerVersion, SubstrateVersion: bootstrap.DefaultSubstrateVersion},
+	// A first up uses the defaults, and records no agent-substrate version: a later CLI's default applies.
+	assert.Equal(t, &state.Charts{URL: bootstrap.ChartsRepository, RunnerVersion: bootstrap.DefaultRunnerVersion},
 		charts(ctx(), &state.State{}))
+	// A chosen agent-substrate version is recorded.
+	assert.Equal(t, "0.1.2-byod.1", charts(ctx("--substrate-version", "0.1.2-byod.1"), &state.State{}).SubstrateVersion)
 	// An up without the flags keeps what the device was set up from.
 	assert.Equal(t, recorded.Charts, charts(ctx(), recorded))
 	// Flags win.

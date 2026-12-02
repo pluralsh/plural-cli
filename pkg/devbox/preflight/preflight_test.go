@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -97,31 +98,48 @@ func TestRunNodeChecks(t *testing.T) {
 }
 
 func TestRunDetectsCNPG(t *testing.T) {
-	cnpg := func(namespace string) *appsv1.Deployment {
-		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "cnpg", Namespace: namespace, Labels: map[string]string{"app.kubernetes.io/name": "cloudnative-pg"}}}
+	cnpg := func(namespace, release string) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "cnpg-" + release, Namespace: namespace, Labels: map[string]string{
+			"app.kubernetes.io/name": "cloudnative-pg", "app.kubernetes.io/instance": release,
+		}}}
 	}
-	run := func(client *fake.Clientset) Result {
-		r, err := Run(context.Background(), client, Options{SkipProbe: true})
+	run := func(client *fake.Clientset, substrateInstalled bool) Result {
+		r, err := Run(context.Background(), client, Options{SkipProbe: true, SubstrateInstalled: substrateInstalled})
 		require.NoError(t, err)
 		return find(r, "CloudNativePG")
 	}
+	withCRDs := func() *fake.Clientset {
+		client := cluster(t, "v1.37.2", node("a", "amd64", "16Gi", true))
+		disc := client.Discovery().(*fakediscovery.FakeDiscovery)
+		disc.Resources = append(disc.Resources, &metav1.APIResourceList{GroupVersion: "postgresql.cnpg.io/v1", APIResources: []metav1.APIResource{{Name: "clusters"}}})
+		return client
+	}
 
 	// Agent Substrate's own operator, and CRDs a removed Agent Substrate left behind, aren't another CloudNativePG.
-	client := cluster(t, "v1.37.2", node("a", "amd64", "16Gi", true))
-	disc := client.Discovery().(*fakediscovery.FakeDiscovery)
-	disc.Resources = append(disc.Resources, &metav1.APIResourceList{GroupVersion: "postgresql.cnpg.io/v1", APIResources: []metav1.APIResource{{Name: "clusters"}}})
-	require.NoError(t, client.Tracker().Add(cnpg(bootstrap.SubstrateNamespace)))
-	assert.Empty(t, run(client).Check)
+	client := withCRDs()
+	require.NoError(t, client.Tracker().Add(cnpg(bootstrap.SubstrateNamespace, bootstrap.SubstrateService)))
+	assert.Empty(t, run(client, false).Check)
 
-	// An operator anywhere else is.
-	require.NoError(t, client.Tracker().Add(cnpg("cnpg-system")))
-	assert.Equal(t, Warn, run(client).Severity)
+	// Another release is, even in Agent Substrate's namespace, and so is one anywhere else.
+	other := withCRDs()
+	require.NoError(t, other.Tracker().Add(cnpg(bootstrap.SubstrateNamespace, "mine")))
+	assert.Equal(t, Warn, run(other, false).Severity)
+	require.NoError(t, client.Tracker().Add(cnpg("cnpg-system", "cnpg")))
+	assert.Equal(t, Warn, run(client, false).Severity)
 
-	// Without the right to list Deployments, the CRDs decide.
-	client.PrependReactor("list", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
-		return true, nil, apierrors.NewForbidden(appsv1.Resource("deployments"), "", nil)
-	})
-	assert.Equal(t, Warn, run(client).Severity)
+	// Without listing Deployments (forbidden, or any other error), the CRDs decide on a first run; on a re-run
+	// they're Agent Substrate's own.
+	for _, listErr := range []error{
+		apierrors.NewForbidden(appsv1.Resource("deployments"), "", nil),
+		apierrors.NewInternalError(errors.New("etcd timeout")),
+	} {
+		blind := withCRDs()
+		blind.PrependReactor("list", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, listErr
+		})
+		assert.Equal(t, Warn, run(blind, false).Severity, "%v", listErr)
+		assert.Empty(t, run(blind, true).Check, "%v", listErr)
+	}
 }
 
 func TestParseProbe(t *testing.T) {

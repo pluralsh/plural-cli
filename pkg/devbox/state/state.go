@@ -36,7 +36,8 @@ const (
 type Charts struct {
 	URL           string `json:"url,omitempty"`
 	RunnerVersion string `json:"runnerVersion,omitempty"`
-	// SubstrateVersion is the agent-substrate chart version a new project's global service gets.
+	// SubstrateVersion is the agent-substrate chart version a new project's global service gets, when the user chose
+	// one; empty means the CLI's default.
 	SubstrateVersion string `json:"substrateVersion,omitempty"`
 }
 
@@ -57,7 +58,7 @@ type State struct {
 	// AgentInstalled is set once this setup installed the deployment operator, so up tells its own operator from
 	// one another Console registration put on the cluster.
 	AgentInstalled bool `json:"agentInstalled,omitempty"`
-	// Charts is the chart repository and devbox-runner version up or runner add last used, which later ones reuse.
+	// Charts is the chart repository and chart versions up or runner add last used, which later ones reuse.
 	Charts *Charts `json:"charts,omitempty"`
 
 	K3s       *K3s       `json:"k3s,omitempty"`

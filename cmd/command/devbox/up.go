@@ -56,7 +56,7 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	}
 
 	// 2. Checks.
-	report, err := preflight.Run(ctx, dev.kube, preflight.Options{Sandbox: c.String("sandbox"), SkipProbe: c.Bool("skip-checks")})
+	report, err := preflight.Run(ctx, dev.kube, preflight.Options{Sandbox: c.String("sandbox"), SkipProbe: c.Bool("skip-checks"), SubstrateInstalled: st.Substrate != nil})
 	if err != nil {
 		return err
 	}
@@ -199,7 +199,7 @@ func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.St
 
 // ensureServices ensures the project's substrate global service and, on a device without runners, the default one.
 func ensureServices(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, report *preflight.Report) error {
-	substrate, err := b.EnsureSubstrate(st.Project, st.Charts.SubstrateVersion)
+	substrate, err := b.EnsureSubstrate(st.Project, firstOf(st.Charts.SubstrateVersion, bootstrap.DefaultSubstrateVersion))
 	if err != nil {
 		return err
 	}
@@ -400,11 +400,15 @@ func clusterHandleOf(st *state.State) string {
 	return st.Cluster.Handle
 }
 
-// charts is the chart repository and runner version to use: the flags when given, else what up or runner add last
-// used, else the defaults. So later runners, and an up without the flags, keep the repository the device uses.
+// charts is the chart repository and versions to use: the flags when given, else what up or runner add last used,
+// else the defaults. So later runners, and an up without the flags, keep the repository the device uses. The
+// agent-substrate version is only kept when it was chosen (--substrate-version): it only matters for a new project's
+// service, which should otherwise get the running CLI's default rather than the one an older CLI recorded.
 func charts(c *cli.Context, st *state.State) *state.Charts {
-	// runner add has no --substrate-version, so it keeps the recorded one.
-	out := state.Charts{URL: c.String("charts-url"), RunnerVersion: c.String("runner-chart-version"), SubstrateVersion: c.String("substrate-version")}
+	out := state.Charts{URL: c.String("charts-url"), RunnerVersion: c.String("runner-chart-version")}
+	if c.IsSet("substrate-version") {
+		out.SubstrateVersion = c.String("substrate-version")
+	}
 	if st.Charts != nil {
 		if !c.IsSet("charts-url") && st.Charts.URL != "" {
 			out.URL = st.Charts.URL
@@ -412,6 +416,7 @@ func charts(c *cli.Context, st *state.State) *state.Charts {
 		if !c.IsSet("runner-chart-version") && st.Charts.RunnerVersion != "" {
 			out.RunnerVersion = st.Charts.RunnerVersion
 		}
+		// runner add has no --substrate-version, so it keeps the recorded one.
 		if !c.IsSet("substrate-version") && st.Charts.SubstrateVersion != "" {
 			out.SubstrateVersion = st.Charts.SubstrateVersion
 		}

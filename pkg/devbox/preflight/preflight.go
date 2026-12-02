@@ -89,6 +89,8 @@ type Options struct {
 	Sandbox string
 	// SkipProbe skips the host probe pod, for clusters whose admission policy rejects it.
 	SkipProbe bool
+	// SubstrateInstalled is set on re-runs, once the project's Agent Substrate (with its own CloudNativePG) is here.
+	SubstrateInstalled bool
 }
 
 // Run checks the cluster behind client.
@@ -98,7 +100,7 @@ func Run(ctx context.Context, client kubernetes.Interface, opts Options) (*Repor
 	if err := checkVersion(r, client); err != nil {
 		return nil, err
 	}
-	if otherCNPG(ctx, client) {
+	if otherCNPG(ctx, client, opts.SubstrateInstalled) {
 		r.add("CloudNativePG", Warn, "CloudNativePG is already installed, and Agent Substrate bundles its own operator; the two can conflict",
 			"Use a cluster without CloudNativePG, or uninstall it first.")
 	}
@@ -149,16 +151,18 @@ func checkVersion(r *Report, client kubernetes.Interface) error {
 	return nil
 }
 
-// otherCNPG reports whether a CloudNativePG operator other than Agent Substrate's own runs here. CRDs alone don't
-// count: uninstalling Agent Substrate leaves its CRDs behind, and a reinstall reuses them. Without the right to list
-// Deployments, the CRDs are all there is to go on.
-func otherCNPG(ctx context.Context, client kubernetes.Interface) bool {
+// otherCNPG reports whether a CloudNativePG operator other than Agent Substrate's own runs here: one labelled as
+// CloudNativePG's chart and manifests label it, outside Agent Substrate's release. CRDs alone don't count:
+// uninstalling Agent Substrate leaves its CRDs behind, and a reinstall reuses them. An operator installed without
+// that label goes unnoticed. Without the right to list Deployments the CRDs are all there is to go on, except on a
+// re-run, where they're Agent Substrate's.
+func otherCNPG(ctx context.Context, client kubernetes.Interface, substrateInstalled bool) bool {
 	deploys, err := client.AppsV1().Deployments(metav1.NamespaceAll).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=cloudnative-pg"})
 	if err != nil {
-		return served(client, "postgresql.cnpg.io/v1", "clusters")
+		return !substrateInstalled && served(client, "postgresql.cnpg.io/v1", "clusters")
 	}
 	for _, d := range deploys.Items {
-		if d.Namespace != bootstrap.SubstrateNamespace {
+		if d.Namespace != bootstrap.SubstrateNamespace || d.Labels["app.kubernetes.io/instance"] != bootstrap.SubstrateService {
 			return true
 		}
 	}
