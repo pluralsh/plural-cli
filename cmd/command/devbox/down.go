@@ -59,6 +59,9 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		return nil
 	}
 
+	if len(st.Runners) > 0 {
+		utils.Warn("Suspend or delete this device's devboxes in Console first: removing a runner waits up to 30 minutes for its running devboxes to suspend\n")
+	}
 	if !c.Bool("yes") {
 		msg := "Remove this machine's devbox setup from Console, deleting its devboxes?"
 		if purge && st.Mode == state.ModeK3s {
