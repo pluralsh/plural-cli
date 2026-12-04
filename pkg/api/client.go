@@ -2,11 +2,9 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
-	rawclient "github.com/Yamashou/gqlgenc/clientv2"
 	"github.com/pluralsh/gqlclient"
 
 	"github.com/pluralsh/plural-cli/pkg/config"
@@ -92,8 +90,8 @@ func GetErrorResponse(err error, methodName string) error {
 		return nil
 	}
 	utils.LogError().Println(err)
-	var errResponse *rawclient.ErrorResponse
-	if !errors.As(err, &errResponse) {
+	// The plural API and console clients come from different gqlgenc forks; this matches either's ErrorResponse.
+	if _, ok := clierrors.AsErrorResponse(err); !ok {
 		return err
 	}
 	return fmt.Errorf("%s: %w", methodName, clierrors.GraphQL(err))

@@ -30,13 +30,7 @@ func applyUpdates(updates *UpdateSpec, ctx map[string]interface{}) error {
 		return err
 	}
 
-	files := lo.Map(updates.Files, func(name string, ind int) string {
-		res, err := templateReplacement([]byte(name), ctx)
-		if err != nil {
-			return name
-		}
-		return string(res)
-	})
+	files := lo.Map(updates.Files, func(name string, _ int) string { return renderRegex(name, ctx) })
 
 	return filepath.Walk(".", func(path string, info fs.FileInfo, err error) error {
 		if err != nil {
@@ -72,12 +66,7 @@ func processRegexReplacements(replacements []RegexReplacement, ctx map[string]in
 		}
 
 		replaceFunc := func(data []byte) ([]byte, error) {
-			rx, err := templateReplacement([]byte(replacement.Regex), ctx)
-			if err != nil {
-				rx = []byte(replacement.Regex)
-			}
-
-			r, err := regexp.Compile(string(rx))
+			r, err := regexp.Compile(renderRegex(replacement.Regex, ctx))
 			if err != nil {
 				return data, err
 			}
@@ -214,13 +203,22 @@ func recursiveReplace(data []byte, regexes []string, replacement []byte) ([]byte
 		return data, err
 	}
 
+	// a nested error used to panic out of ReplaceAllFunc; it's returned like any other now
+	var nested error
 	res := r.ReplaceAllFunc(data, func(d []byte) []byte {
+		if nested != nil {
+			return d
+		}
 		res, err := recursiveReplace(d, regexes[1:], replacement)
 		if err != nil {
-			panic(err)
+			nested = err
+			return d
 		}
 		return res
 	})
+	if nested != nil {
+		return data, nested
+	}
 
 	return res, nil
 }

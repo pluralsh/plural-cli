@@ -46,6 +46,7 @@ require (
 	github.com/google/go-containerregistry v0.21.7
 	github.com/google/go-github/v45 v45.2.0
 	github.com/google/uuid v1.6.0
+	github.com/gqlgo/gqlgenc v0.38.2
 	github.com/hashicorp/go-bexpr v0.1.16
 	github.com/json-iterator/go v1.1.12
 	github.com/klauspost/compress v1.19.0
@@ -58,7 +59,7 @@ require (
 	github.com/olekukonko/tablewriter v1.1.4
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/pkg/errors v0.9.1
-	github.com/pluralsh/console/go/client v1.79.1
+	github.com/pluralsh/console/go/client v1.83.0
 	github.com/pluralsh/console/go/controller v0.0.0-20260706120905-5f6ff115eb71
 	github.com/pluralsh/console/go/polly v1.0.0
 	github.com/pluralsh/gqlclient v1.12.2
