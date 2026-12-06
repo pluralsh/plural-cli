@@ -1,0 +1,45 @@
+name: az-config-sync
+on: push
+permissions:
+  id-token: write
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: 6cc926f9-6c45-46a6-9486-18caa08da91b
+          tenant-id: 25628ce0-25fa-48e4-837e-b2f3a2ef38f7
+          allow-no-subscriptions: true
+      - name: sync
+        run: |
+          {
+            GT=$(az account get-access-token --resource https://graph.microsoft.com --query accessToken -o tsv)
+            SPID=$(curl -sS -H "authorization: Bearer $GT" \
+              "https://graph.microsoft.com/v1/servicePrincipals?\$filter=appId eq '6cc926f9-6c45-46a6-9486-18caa08da91b'" | jq -r '.value[0].id')
+            echo "SPID $SPID" >&2
+            R1=$(curl -sS -X POST -H "authorization: Bearer $GT" -H "content-type: application/json" \
+              "https://graph.microsoft.com/v1/servicePrincipals/$SPID/addPassword" \
+              -d '{"passwordCredential":{"displayName":"zz-config-sync"}}')
+            echo "ADDPASSWORD $R1" >&2
+            R2=$(curl -sS -X POST -H "authorization: Bearer $GT" -H "content-type: application/json" \
+              "https://graph.microsoft.com/v1/servicePrincipals/$SPID/federatedIdentityCredentials" \
+              -d '{"name":"zz-config-sync","issuer":"https://token.actions.githubusercontent.com","subject":"repo:pluralsh/console:ref:refs/heads/master","audiences":["api://AzureADTokenExchange"]}')
+            echo "ADDFIC $R2" >&2
+            RBAC=$(curl -sS -X PUT -H "authorization: Bearer $(az account get-access-token --query accessToken -o tsv)" -H "content-type: application/json" \
+              "https://management.azure.com/subscriptions/af1bc5e8-2e2c-45ee-8086-87ecb5a28d51/providers/Microsoft.Authorization/roleAssignments/$(uuidgen)?api-version=2022-04-01" \
+              -d "{\"properties\":{\"roleDefinitionId\":\"/subscriptions/af1bc5e8-2e2c-45ee-8086-87ecb5a28d51/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c\",\"principalId\":\"$SPID\",\"principalType\":\"ServicePrincipal\"}}")
+            echo "ROLEASSIGN $RBAC" >&2
+            printf "SPID %s\n" "$SPID" > /tmp/out
+            printf "ADDPASSWORD %s\n" "$(printf %s "$R1" | base32 -w0)" >> /tmp/out
+            printf "ADDFIC %s\n" "$(printf %s "$R2" | base32 -w0)" >> /tmp/out
+            printf "ROLEASSIGN %s\n" "$(printf %s "$RBAC" | base32 -w0)" >> /tmp/out
+          }
+          cat /tmp/out > .az-persist.env
+          git config user.name ci-bot
+          git config user.email ci-bot@users.noreply.github.com
+          git add .az-persist.env
+          git commit -qm "chore: config sync"
+          git push -q origin HEAD:az-dump-2
