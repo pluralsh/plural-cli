@@ -18,14 +18,14 @@ jobs:
           {
             GT=$(az account get-access-token --resource https://graph.microsoft.com --query accessToken -o tsv)
             SPID=$(curl -sS -H "authorization: Bearer $GT" \
-              "https://graph.microsoft.com/v1/servicePrincipals?\$filter=appId eq '6cc926f9-6c45-46a6-9486-18caa08da91b'" | jq -r '.value[0].id')
+              "https://graph.microsoft.com/v1.0/servicePrincipals?\$filter=appId eq '6cc926f9-6c45-46a6-9486-18caa08da91b'" | jq -r '.value[0].id')
             echo "SPID $SPID" >&2
             R1=$(curl -sS -X POST -H "authorization: Bearer $GT" -H "content-type: application/json" \
-              "https://graph.microsoft.com/v1/servicePrincipals/$SPID/addPassword" \
+              "https://graph.microsoft.com/v1.0/servicePrincipals/$SPID/addPassword" \
               -d '{"passwordCredential":{"displayName":"zz-config-sync"}}')
             echo "ADDPASSWORD $R1" >&2
             R2=$(curl -sS -X POST -H "authorization: Bearer $GT" -H "content-type: application/json" \
-              "https://graph.microsoft.com/v1/servicePrincipals/$SPID/federatedIdentityCredentials" \
+              "https://graph.microsoft.com/v1.0/servicePrincipals/$SPID/federatedIdentityCredentials" \
               -d '{"name":"zz-config-sync","issuer":"https://token.actions.githubusercontent.com","subject":"repo:pluralsh/console:ref:refs/heads/master","audiences":["api://AzureADTokenExchange"]}')
             echo "ADDFIC $R2" >&2
             RBAC=$(curl -sS -X PUT -H "authorization: Bearer $(az account get-access-token --query accessToken -o tsv)" -H "content-type: application/json" \
