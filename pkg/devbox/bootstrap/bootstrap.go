@@ -49,7 +49,7 @@ func (b *Bootstrapper) logf(format string, args ...any) {
 var ErrNotDeviceProject = errors.New("not a devbox device project")
 
 // CatalogHint says how to set a project up for devices.
-const CatalogHint = "set one up with the devbox-device entry of Console's service catalog (category ai), merge its PR, " +
+const CatalogHint = "set one up with the devbox-device entry of Console's devbox service catalog, merge its PR, " +
 	"then pass its name with --project"
 
 // DeviceProject checks that project name was set up by the devbox-device catalog entry, through GitOps: it allows
