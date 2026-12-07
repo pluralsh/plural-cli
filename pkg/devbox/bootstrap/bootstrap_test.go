@@ -44,58 +44,108 @@ func newBootstrapper(t *testing.T) (*bootstrap.Bootstrapper, *mocks.ConsoleClien
 	return &bootstrap.Bootstrapper{Console: client, Agent: agent}, client, agent
 }
 
-func TestEnsureProjectCreatesWithAgentsAllowed(t *testing.T) {
-	b, client, _ := newBootstrapper(t)
-	client.On("GetProject", "devbox-orin-abc123").Return(nil, notFound())
-	client.On("CreateProject", mock.MatchedBy(func(a consoleclient.ProjectAttributes) bool {
-		return a.Name == "devbox-orin-abc123" && a.AllowAgents != nil && *a.AllowAgents
-	})).Return(&consoleclient.ProjectFragment{ID: "p1", Name: "devbox-orin-abc123"}, nil)
+func catalogProject(client *mocks.ConsoleClient, name string, allowAgents bool, globals ...string) {
+	client.On("GetProject", name).Return(&consoleclient.ProjectFragment{ID: "p-" + name, Name: name, AllowAgents: new(allowAgents)}, nil).Maybe()
+	for _, global := range []string{"devbox-substrate-" + name, "devbox-runner-" + name} {
+		var fragment *consoleclient.GlobalServiceFragment
+		for _, g := range globals {
+			if g == global {
+				fragment = &consoleclient.GlobalServiceFragment{ID: "g-" + global, Name: global, Project: &consoleclient.TinyProjectFragment{ID: "p-" + name}}
+			}
+		}
+		client.On("GetGlobalServiceByName", global).Return(fragment, nil).Maybe()
+	}
+}
 
-	p, err := b.EnsureProject("devbox-orin-abc123")
+func TestDeviceProject(t *testing.T) {
+	t.Run("takes a project the catalog set up", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		catalogProject(client, "team", true, "devbox-substrate-team", "devbox-runner-team")
+
+		p, s, err := b.DeviceProject("team")
+		require.NoError(t, err)
+		assert.Equal(t, &state.Project{ID: "p-team", Name: "team"}, p)
+		assert.Equal(t, &state.Substrate{GlobalServiceID: "g-devbox-substrate-team", Name: "devbox-substrate-team"}, s)
+	})
+
+	for name, tt := range map[string]struct {
+		allowAgents bool
+		globals     []string
+		err         string
+	}{
+		"refuses one without agents":                    {false, []string{"devbox-substrate-team", "devbox-runner-team"}, "doesn't allow agent workloads"},
+		"refuses one without the runner global service": {true, []string{"devbox-substrate-team"}, "no global service devbox-runner-team"},
+		"refuses one without Substrate":                 {true, []string{"devbox-runner-team"}, "no global service devbox-substrate-team"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, client, _ := newBootstrapper(t)
+			catalogProject(client, "team", tt.allowAgents, tt.globals...)
+
+			_, _, err := b.DeviceProject("team")
+			assert.ErrorIs(t, err, bootstrap.ErrNotDeviceProject)
+			assert.ErrorContains(t, err, tt.err)
+			assert.ErrorContains(t, err, "service catalog")
+		})
+	}
+
+	t.Run("refuses a missing project", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		client.On("GetProject", "team").Return(nil, notFound())
+
+		_, _, err := b.DeviceProject("team")
+		assert.ErrorIs(t, err, bootstrap.ErrNotDeviceProject)
+	})
+
+	t.Run("refuses another project's global service", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		client.On("GetProject", "team").Return(&consoleclient.ProjectFragment{ID: "p-team", Name: "team", AllowAgents: new(true)}, nil)
+		client.On("GetGlobalServiceByName", "devbox-substrate-team").
+			Return(&consoleclient.GlobalServiceFragment{ID: "g1", Project: &consoleclient.TinyProjectFragment{ID: "other"}}, nil)
+
+		_, _, err := b.DeviceProject("team")
+		assert.ErrorContains(t, err, "belongs to another project")
+	})
+}
+
+func TestDeviceProjects(t *testing.T) {
+	b, client, _ := newBootstrapper(t)
+	client.On("ListProjects").Return([]*consoleclient.ProjectFragment{
+		{ID: "p-team", Name: "team", AllowAgents: new(true)},
+		{ID: "p-old", Name: "old", AllowAgents: new(true)},
+		{ID: "p-apps", Name: "apps"},
+	}, nil)
+	catalogProject(client, "team", true, "devbox-substrate-team", "devbox-runner-team")
+	catalogProject(client, "old", true, "devbox-substrate-old")
+
+	names, err := b.DeviceProjects()
 	require.NoError(t, err)
-	assert.Equal(t, &state.Project{ID: "p1", Name: "devbox-orin-abc123", Created: true}, p)
+	assert.Equal(t, []string{"team"}, names)
 }
 
-func TestEnsureProjectReusesOneThatAllowsAgents(t *testing.T) {
-	b, client, _ := newBootstrapper(t)
-	client.On("GetProject", "team").Return(&consoleclient.ProjectFragment{ID: "p1", Name: "team", AllowAgents: new(true)}, nil)
-
-	p, err := b.EnsureProject("team")
-	require.NoError(t, err)
-	assert.False(t, p.Created)
-}
-
-func TestEnsureProjectRefusesOneWithoutAgents(t *testing.T) {
-	b, client, _ := newBootstrapper(t)
-	client.On("GetProject", "team").Return(&consoleclient.ProjectFragment{ID: "p1", Name: "team"}, nil)
-
-	_, err := b.EnsureProject("team")
-	assert.ErrorIs(t, err, bootstrap.ErrAgentsNotAllowed)
-}
-
-func TestEnsureProjectExplainsMissingAdmin(t *testing.T) {
-	b, client, _ := newBootstrapper(t)
-	client.On("GetProject", "team").Return(nil, notFound())
-	client.On("CreateProject", mock.Anything).Return(nil, &gqlclientv2.ErrorResponse{GqlErrors: &gqlerror.List{{Message: "only admins can grant agent workloads"}}})
-
-	_, err := b.EnsureProject("team")
-	assert.ErrorIs(t, err, bootstrap.ErrAgentsNotAllowed)
-	assert.ErrorContains(t, err, "--project team")
+func tagsOf(attrs []*consoleclient.TagAttributes) map[string]string {
+	out := map[string]string{}
+	for _, t := range attrs {
+		out[t.Name] = t.Value
+	}
+	return out
 }
 
 func TestEnsureCluster(t *testing.T) {
 	project := &state.Project{ID: "p1", Name: "team"}
+	runner := bootstrap.DeviceRunner{SandboxClass: "microvm", CPU: "2", Memory: "4Gi", Disk: "20Gi", WorkerCPU: "6", WorkerMemory: "12Gi", MaxInstances: 3, DiskSize: "200Gi"}
+	deviceAndRunner := map[string]string{bootstrap.DeviceTagName: bootstrap.DeviceTagValue, bootstrap.RunnerTagName: bootstrap.RunnerTagValue}
 
-	t.Run("registers a new one with the device tag", func(t *testing.T) {
+	t.Run("registers a new one with the tags and the runner's sizes from the start", func(t *testing.T) {
 		b, client, _ := newBootstrapper(t)
 		handle := "devbox-orin-abc123"
 		client.On("GetCluster", (*string)(nil), &handle).Return(nil, notFound())
 		client.On("CreateCluster", mock.MatchedBy(func(a consoleclient.ClusterAttributes) bool {
-			return *a.Handle == handle && *a.ProjectID == "p1" && len(a.Tags) == 1 && a.Tags[0].Name == bootstrap.DeviceTagName && a.Tags[0].Value == bootstrap.DeviceTagValue &&
-				a.Metadata != nil && *a.Metadata == `{"plural.sh/devbox-cluster-uid":"uid-1"}`
+			return *a.Handle == handle && *a.ProjectID == "p1" && assert.ObjectsAreEqual(deviceAndRunner, tagsOf(a.Tags)) &&
+				a.Metadata != nil && assert.JSONEq(t, `{"plural.sh/devbox-cluster-uid":"uid-1","devbox":{"runner":{"sandboxClass":"microvm","cpu":"2","memory":"4Gi",`+
+				`"disk":"20Gi","workerCPU":"6","workerMemory":"12Gi","maxInstances":3,"diskSize":"200Gi"}}}`, *a.Metadata)
 		})).Return(&consoleclient.CreateCluster{CreateCluster: &consoleclient.CreateCluster_CreateCluster{ID: "c1", DeployToken: new("tok")}}, nil)
 
-		c, token, reinstall, err := b.EnsureCluster(handle, "uid-1", project)
+		c, token, reinstall, err := b.EnsureCluster(handle, "uid-1", project, runner)
 		require.NoError(t, err)
 		assert.Equal(t, &state.Cluster{ID: "c1", Handle: handle, Created: true}, c)
 		assert.Equal(t, "tok", token)
@@ -112,14 +162,27 @@ func TestEnsureCluster(t *testing.T) {
 		return c
 	}
 
-	t.Run("reuses a device registration in the same project", func(t *testing.T) {
+	t.Run("reuses a device registration in the same project, updating its sizes and keeping the rest", func(t *testing.T) {
 		b, client, _ := newBootstrapper(t)
 		handle := "devbox-orin-abc123"
-		client.On("GetCluster", (*string)(nil), &handle).Return(existing(nil), nil)
+		client.On("GetCluster", (*string)(nil), &handle).Return(existing(func(c *consoleclient.ClusterFragment) {
+			c.Tags = append(c.Tags, &consoleclient.ClusterTags{Name: "team", Value: "ml"})
+			c.Metadata["owner"] = "ana"
+			c.Metadata["devbox"] = map[string]any{"note": "kept", "runner": map[string]any{"sandboxClass": "microvm", "cpu": "1"}}
+		}), nil)
+		client.On("UpdateCluster", "c1", mock.MatchedBy(func(a consoleclient.ClusterUpdateAttributes) bool {
+			want := map[string]string{"team": "ml"}
+			for k, v := range deviceAndRunner {
+				want[k] = v
+			}
+			return assert.ObjectsAreEqual(want, tagsOf(a.Tags)) && a.Metadata != nil &&
+				assert.JSONEq(t, `{"plural.sh/devbox-cluster-uid":"uid-1","owner":"ana","devbox":{"note":"kept","runner":{"sandboxClass":"microvm","cpu":"2",`+
+					`"memory":"4Gi","disk":"20Gi","workerCPU":"6","workerMemory":"12Gi","maxInstances":3,"diskSize":"200Gi"}}}`, *a.Metadata)
+		})).Return(&consoleclient.UpdateCluster{}, nil)
 		id := "c1"
 		client.On("GetDeployToken", &id, (*string)(nil)).Return("tok", nil)
 
-		c, token, reinstall, err := b.EnsureCluster(handle, "uid-1", project)
+		c, token, reinstall, err := b.EnsureCluster(handle, "uid-1", project, runner)
 		require.NoError(t, err)
 		assert.Equal(t, "c1", c.ID)
 		assert.True(t, c.Created)
@@ -131,12 +194,25 @@ func TestEnsureCluster(t *testing.T) {
 		b, client, _ := newBootstrapper(t)
 		handle := "devbox-orin-abc123"
 		client.On("GetCluster", (*string)(nil), &handle).Return(existing(func(c *consoleclient.ClusterFragment) { c.PingedAt = nil }), nil)
+		client.On("UpdateCluster", "c1", mock.Anything).Return(&consoleclient.UpdateCluster{}, nil)
 		id := "c1"
 		client.On("GetDeployToken", &id, (*string)(nil)).Return("tok", nil)
 
-		_, _, reinstall, err := b.EnsureCluster(handle, "uid-1", project)
+		_, _, reinstall, err := b.EnsureCluster(handle, "uid-1", project, runner)
 		require.NoError(t, err)
 		assert.True(t, reinstall)
+	})
+
+	t.Run("refuses to change the default runner's sandbox", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		handle := "devbox-orin-abc123"
+		client.On("GetCluster", (*string)(nil), &handle).Return(existing(func(c *consoleclient.ClusterFragment) {
+			c.Metadata["devbox"] = map[string]any{"runner": map[string]any{"sandboxClass": "gvisor"}}
+		}), nil)
+
+		_, _, _, err := b.EnsureCluster(handle, "uid-1", project, runner)
+		assert.ErrorContains(t, err, "can't change to microvm")
+		client.AssertNotCalled(t, "UpdateCluster", mock.Anything, mock.Anything)
 	})
 
 	for name, tt := range map[string]struct {
@@ -155,7 +231,7 @@ func TestEnsureCluster(t *testing.T) {
 			handle := "devbox-orin-abc123"
 			client.On("GetCluster", (*string)(nil), &handle).Return(existing(tt.mutate), nil)
 
-			_, _, _, err := b.EnsureCluster(handle, "uid-1", project)
+			_, _, _, err := b.EnsureCluster(handle, "uid-1", project, runner)
 			assert.ErrorContains(t, err, tt.err)
 			client.AssertNotCalled(t, "GetDeployToken", mock.Anything, mock.Anything)
 		})
@@ -180,34 +256,51 @@ func TestEnsureAgent(t *testing.T) {
 	assert.Len(t, agent.installs, 2)
 }
 
-func TestEnsureSubstrate(t *testing.T) {
-	project := &state.Project{ID: "p1", Name: "team"}
+func TestDetachRunner(t *testing.T) {
+	cluster := &state.Cluster{ID: "c1", Handle: "devbox-orin-abc123"}
 
-	t.Run("creates the project's global service", func(t *testing.T) {
+	t.Run("removes only the runner tag", func(t *testing.T) {
 		b, client, _ := newBootstrapper(t)
-		client.On("GetGlobalServiceByName", "devbox-substrate-team").Return(nil, nil)
-		client.On("CreateGlobalService", mock.MatchedBy(func(a consoleclient.GlobalServiceAttributes) bool {
-			tpl := a.Template
-			return a.Name == "devbox-substrate-team" && *a.ProjectID == "p1" &&
-				a.Tags[0].Name == bootstrap.DeviceTagName && *a.Cascade.Delete &&
-				*tpl.Name == bootstrap.SubstrateService && *tpl.Namespace == bootstrap.SubstrateNamespace &&
-				*tpl.Helm.URL == bootstrap.ChartsRepository && *tpl.Helm.Chart == "agent-substrate" && *tpl.Helm.Version == "0.1.2"
-		})).Return(&consoleclient.GlobalServiceFragment{ID: "g1"}, nil)
+		client.On("GetCluster", &cluster.ID, (*string)(nil)).Return(&consoleclient.ClusterFragment{ID: "c1", Tags: []*consoleclient.ClusterTags{
+			{Name: bootstrap.DeviceTagName, Value: bootstrap.DeviceTagValue}, {Name: bootstrap.RunnerTagName, Value: bootstrap.RunnerTagValue}, {Name: "team", Value: "ml"},
+		}}, nil)
+		client.On("UpdateCluster", "c1", mock.MatchedBy(func(a consoleclient.ClusterUpdateAttributes) bool {
+			return a.Metadata == nil && assert.ObjectsAreEqual(map[string]string{bootstrap.DeviceTagName: bootstrap.DeviceTagValue, "team": "ml"}, tagsOf(a.Tags))
+		})).Return(&consoleclient.UpdateCluster{}, nil)
 
-		s, err := b.EnsureSubstrate(project, "0.1.2")
+		untagged, err := b.DetachRunner(cluster)
 		require.NoError(t, err)
-		assert.Equal(t, &state.Substrate{GlobalServiceID: "g1", Name: "devbox-substrate-team", Created: true}, s)
+		assert.True(t, untagged)
 	})
 
-	t.Run("reuses another device's without changing it", func(t *testing.T) {
+	t.Run("keeps the device tag, so the tag list is never empty", func(t *testing.T) {
 		b, client, _ := newBootstrapper(t)
-		client.On("GetGlobalServiceByName", "devbox-substrate-team").
-			Return(&consoleclient.GlobalServiceFragment{ID: "g1", Project: &consoleclient.TinyProjectFragment{ID: "p1"}}, nil)
+		client.On("GetCluster", &cluster.ID, (*string)(nil)).Return(&consoleclient.ClusterFragment{ID: "c1", Tags: []*consoleclient.ClusterTags{
+			{Name: bootstrap.RunnerTagName, Value: bootstrap.RunnerTagValue},
+		}}, nil)
+		client.On("UpdateCluster", "c1", mock.MatchedBy(func(a consoleclient.ClusterUpdateAttributes) bool {
+			return assert.ObjectsAreEqual(map[string]string{bootstrap.DeviceTagName: bootstrap.DeviceTagValue}, tagsOf(a.Tags))
+		})).Return(&consoleclient.UpdateCluster{}, nil)
 
-		s, err := b.EnsureSubstrate(project, "0.1.2")
+		untagged, err := b.DetachRunner(cluster)
 		require.NoError(t, err)
-		assert.False(t, s.Created)
-		client.AssertNotCalled(t, "CreateGlobalService", mock.Anything)
+		assert.True(t, untagged)
+	})
+
+	t.Run("does nothing for an untagged or missing cluster", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		client.On("GetCluster", &cluster.ID, (*string)(nil)).Return(&consoleclient.ClusterFragment{ID: "c1", Tags: []*consoleclient.ClusterTags{
+			{Name: bootstrap.DeviceTagName, Value: bootstrap.DeviceTagValue},
+		}}, nil).Once()
+		untagged, err := b.DetachRunner(cluster)
+		require.NoError(t, err)
+		assert.False(t, untagged)
+
+		client.On("GetCluster", &cluster.ID, (*string)(nil)).Return(nil, notFound()).Once()
+		untagged, err = b.DetachRunner(cluster)
+		require.NoError(t, err)
+		assert.False(t, untagged)
+		client.AssertNotCalled(t, "UpdateCluster", mock.Anything, mock.Anything)
 	})
 }
 
@@ -238,61 +331,9 @@ func TestChartsURLOverride(t *testing.T) {
 	client.On("CreateClusterService", &cluster.ID, (*string)(nil), mock.MatchedBy(func(a consoleclient.ServiceDeploymentAttributes) bool {
 		return *a.Helm.URL == "https://charts.example.com"
 	})).Return(&consoleclient.ServiceDeploymentExtended{ID: "s1"}, nil)
-	client.On("GetGlobalServiceByName", "devbox-substrate-team").Return(nil, nil)
-	client.On("CreateGlobalService", mock.MatchedBy(func(a consoleclient.GlobalServiceAttributes) bool {
-		return *a.Template.Helm.URL == "https://charts.example.com"
-	})).Return(&consoleclient.GlobalServiceFragment{ID: "g1"}, nil)
 
 	_, err := b.EnsureRunner(cluster, runner(), "0.1.0")
 	require.NoError(t, err)
-	_, err = b.EnsureSubstrate(&state.Project{ID: "p1", Name: "team"}, "0.1.2")
-	require.NoError(t, err)
-}
-
-func TestRemoveSubstrateIfLast(t *testing.T) {
-	project := &state.Project{ID: "p1", Name: "team"}
-	substrate := &state.Substrate{GlobalServiceID: "g1", Name: "devbox-substrate-team", Created: true}
-	tags := map[string]string{bootstrap.DeviceTagName: bootstrap.DeviceTagValue}
-
-	t.Run("keeps it while another device uses it", func(t *testing.T) {
-		b, client, _ := newBootstrapper(t)
-		client.On("ListProjectClusters", "p1", tags).Return([]*consoleclient.ClusterFragment{{ID: "c1", Name: "me"}, {ID: "c2", Name: "other"}}, nil)
-		_, err := b.RemoveSubstrateIfLast(project, substrate, "c1")
-		require.NoError(t, err)
-		client.AssertNotCalled(t, "DeleteGlobalService", mock.Anything)
-	})
-
-	t.Run("deletes it from the last device", func(t *testing.T) {
-		b, client, _ := newBootstrapper(t)
-		client.On("ListProjectClusters", "p1", tags).Return([]*consoleclient.ClusterFragment{{ID: "c1", Name: "me"}}, nil)
-		client.On("DeleteGlobalService", "g1").Return(nil)
-		_, err := b.RemoveSubstrateIfLast(project, substrate, "c1")
-		require.NoError(t, err)
-	})
-
-	t.Run("keeps one another device created", func(t *testing.T) {
-		b, client, _ := newBootstrapper(t)
-		reused := &state.Substrate{GlobalServiceID: "g1", Name: "devbox-substrate-team"}
-		removed, err := b.RemoveSubstrateIfLast(project, reused, "c1")
-		require.NoError(t, err)
-		assert.False(t, removed)
-		client.AssertNotCalled(t, "ListProjectClusters", mock.Anything, mock.Anything)
-		client.AssertNotCalled(t, "DeleteGlobalService", mock.Anything)
-	})
-}
-
-func TestRemoveProjectOnlyIfCreated(t *testing.T) {
-	b, client, _ := newBootstrapper(t)
-	assert.True(t, b.RemoveProjectIfCreated(&state.Project{ID: "p1", Name: "team"}))
-	client.AssertNotCalled(t, "DeleteProject", mock.Anything)
-
-	// Console refuses while another device is in it: that's left to the project's last device.
-	client.On("DeleteProject", "p2").Return(errors.New("there is an active cluster in this project"))
-	assert.False(t, b.RemoveProjectIfCreated(&state.Project{ID: "p2", Name: "mine", Created: true}))
-
-	client.On("DeleteProject", "p3").Return(nil)
-	assert.True(t, b.RemoveProjectIfCreated(&state.Project{ID: "p3", Name: "mine", Created: true}))
-	client.AssertCalled(t, "DeleteProject", "p3")
 }
 
 func TestRemoveCluster(t *testing.T) {
@@ -355,6 +396,7 @@ func runner() bootstrap.Runner {
 		Plan: capacity.Plan{
 			InstanceCPU: resource.MustParse("2"), InstanceMemory: resource.MustParse("4Gi"), InstanceDisk: resource.MustParse("20Gi"),
 			WorkerCPU: resource.MustParse("4"), WorkerMemory: resource.MustParse("8776Mi"), MaxInstances: 2,
+			DiskSize: resource.MustParse("200Gi"),
 		},
 	}
 }
@@ -378,6 +420,7 @@ func TestRunnerValues(t *testing.T) {
 				Replicas     int                          `json:"replicas"`
 				MaxInstances int                          `json:"maxInstances"`
 				Resources    map[string]map[string]string `json:"resources"`
+				DiskSize     string                       `json:"diskSize"`
 			} `json:"workerPool"`
 		} `json:"spec"`
 	}
@@ -393,22 +436,8 @@ func TestRunnerValues(t *testing.T) {
 	assert.Equal(t, 1, values.Spec.WorkerPool.Replicas)
 	assert.Equal(t, 2, values.Spec.WorkerPool.MaxInstances)
 	assert.Equal(t, "8776Mi", values.Spec.WorkerPool.Resources["limits"]["memory"])
+	assert.Equal(t, "200Gi", values.Spec.WorkerPool.DiskSize, "the operator sizes instances against the disk budget too")
 
 	_, err = bootstrap.RunnerValues(bootstrap.Runner{Name: "x"})
 	assert.Error(t, err)
-}
-
-func TestSubstrateValuesAreDeviceIndependent(t *testing.T) {
-	out, err := bootstrap.SubstrateValues()
-	require.NoError(t, err)
-	var values map[string]any
-	require.NoError(t, yaml.Unmarshal([]byte(out), &values))
-	assert.Equal(t, map[string]any{"enabled": true, "arches": []any{"amd64", "arm64"}}, values["assetStaging"])
-	assert.Equal(t, true, values["sandboxConfigs"].(map[string]any)["microvm"].(map[string]any)["enabled"])
-	assert.Equal(t, true, values["sandboxConfigs"].(map[string]any)["gvisor"].(map[string]any)["enabled"])
-	assert.Equal(t, true, values["cloudnative-pg"].(map[string]any)["enabled"])
-
-	again, err := bootstrap.SubstrateValues()
-	require.NoError(t, err)
-	assert.Equal(t, out, again)
 }

@@ -1,9 +1,11 @@
 package devbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/urfave/cli"
@@ -83,10 +85,6 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		utils.Warn("Not finished: %s; run plural devbox down again later\n", pending)
 		return nil
 	}
-	if st.Project != nil {
-		// RemoveProjectIfCreated kept it and said why.
-		return nil
-	}
 	utils.Success("This machine is no longer a devbox device. Its cluster is still running; plural devbox down --purge deletes it, plural devbox up registers it again\n")
 	return nil
 }
@@ -104,36 +102,39 @@ func (p *Plural) removeFromConsole(c *cli.Context, st *state.State, purge bool) 
 		return fmt.Errorf("this machine is set up with %s, not %s; log in to that Console (or pass --url)", st.ConsoleURL, p.ConsoleClient.Url())
 	}
 	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Out: os.Stdout}
-	// Over a copy: RemoveRunner compacts st.Runners in place.
-	for _, r := range append([]state.Runner(nil), st.Runners...) {
-		if err := b.RemoveRunner(r); err != nil {
-			return err
-		}
-		st.RemoveRunner(r.Name)
-		if err := st.Save(); err != nil {
-			return err
-		}
+	if err := removeRunners(b, st); err != nil {
+		return err
 	}
 	if st.Cluster != nil {
-		removed, err := b.RemoveSubstrateIfLast(st.Project, st.Substrate, st.Cluster.ID)
-		if err != nil {
-			return err
+		ctx, cancel := signalContext()
+		defer cancel()
+		// A purged k3s cluster is about to vanish: detach it rather than have Console wait on its agent.
+		detach := purge && st.Mode == state.ModeK3s
+		// Otherwise the agent deletes Agent Substrate from the cluster in one pass, and its SandboxConfigs outlive the
+		// controller that clears their finalizer: delete them first. Only while this device's Substrate is recorded:
+		// it's cleared once Console starts removing it, and a down after that would wait on a controller that's gone.
+		if !detach && st.Cluster.Created && st.Substrate != nil {
+			done, err := removeSandboxConfigs(ctx, b, st)
+			if err != nil {
+				return err
+			}
+			if !done {
+				utils.Warn("The runners or Agent Substrate's SandboxConfigs are still being deleted from the cluster after %s. "+
+					"If ate-controller in %s is gone, clear a stuck one's finalizer with: kubectl patch sandboxconfig <name> --type merge -p '{\"metadata\":{\"finalizers\":null}}'\n",
+					clusterRemovalWait, bootstrap.SubstrateNamespace)
+				return st.Save()
+			}
 		}
-		if !removed && st.Project != nil && st.Project.Created {
-			// The project outlives this device with the Agent Substrate service in it.
-			utils.Highlight("Keeping project %s: its Agent Substrate service stays for the project's other devices\n", st.Project.Name)
-			st.Project.Created = false
-		}
+		st.PendingRunners = nil
+
+		// The project and its Agent Substrate are the service catalog's, and stay for the project's other devices.
 		st.Substrate = nil
 		if err := st.Save(); err != nil {
 			return err
 		}
 
-		ctx, cancel := signalContext()
-		defer cancel()
-		// A purged k3s cluster is about to vanish: detach it rather than have Console wait on its agent. Otherwise
-		// Console has the agent delete its services first, and the project can only go once the cluster has.
-		gone, err := b.RemoveCluster(ctx, st.Cluster, purge && st.Mode == state.ModeK3s, clusterRemovalWait)
+		// Without detach, Console has the agent delete the cluster's services first.
+		gone, err := b.RemoveCluster(ctx, st.Cluster, detach, clusterRemovalWait)
 		if err != nil {
 			return err
 		}
@@ -142,15 +143,37 @@ func (p *Plural) removeFromConsole(c *cli.Context, st *state.State, purge bool) 
 		}
 		st.Cluster = nil
 	}
-	// A project Console didn't delete stays recorded, so a later down retries it.
-	if b.RemoveProjectIfCreated(st.Project) {
-		st.Project = nil
-	}
+	st.Project = nil
 	return st.Save()
 }
 
-// clusterRemovalWait is how long down waits for Console to delete the cluster's services and the cluster.
+// clusterRemovalWait is how long each of down's waits lasts: for the runners and SandboxConfigs to go, and for
+// Console to delete the cluster's services and the cluster.
 const clusterRemovalWait = 5 * time.Minute
+
+// removeSandboxConfigs deletes the device's SandboxConfigs once its runners are gone, and reports whether
+// everything went within clusterRemovalWait. A cluster it can't reach, or that isn't the device's anymore, is
+// skipped: its agent can't remove anything either, and Console's removal shouldn't wait on it.
+func removeSandboxConfigs(ctx context.Context, b *bootstrap.Bootstrapper, st *state.State) (bool, error) {
+	kube, dyn, err := clients(st.Kubeconfig)
+	if err == nil {
+		err = kubeconfig.Verify(ctx, kube, st.KubeSystemUID)
+	}
+	if err != nil {
+		utils.Warn("Skipped deleting Agent Substrate's SandboxConfigs first, as the device cluster isn't reachable: %s\n", err)
+		return true, nil
+	}
+	owner, err := b.SubstrateServiceID(st.Cluster)
+	if err != nil {
+		return false, err
+	}
+	utils.Highlight("Waiting for the runners, then deleting Agent Substrate's SandboxConfigs while its controller still runs...\n")
+	return bootstrap.RemoveSandboxConfigs(ctx, dyn, bootstrap.SandboxCleanup{
+		Runners: st.PendingRunners,
+		Owner:   owner,
+		Verify:  func(ctx context.Context) error { return kubeconfig.Verify(ctx, kube, st.KubeSystemUID) },
+	}, clusterRemovalWait)
+}
 
 // purgeLocal removes the CLI's k3s cluster, if it made one, and its local files. The state stays while Console still
 // has something to remove, so a later down finishes it.
@@ -194,6 +217,47 @@ func purgeLocal(c *cli.Context, st *state.State) error {
 // skipSharedCleanup reports whether the purge must leave host-wide network state alone: another k3s, RKE2 or kubelet
 // is installed or running here and uses it too, or the CLI's own unit was never installed (a first run that stopped
 // before its root steps), so none of that state is this cluster's.
+// removeRunners removes the device's runners from Console and records them as pending, so down waits for their
+// DevboxRunners before deleting Agent Substrate's SandboxConfigs.
+func removeRunners(b *bootstrap.Bootstrapper, st *state.State) error {
+	// Kept until the SandboxConfigs are dealt with, so a down that stops before then still waits for them.
+	for _, r := range st.Runners {
+		if !slices.Contains(st.PendingRunners, r.Name) {
+			st.PendingRunners = append(st.PendingRunners, r.Name)
+		}
+	}
+	if err := st.Save(); err != nil {
+		return err
+	}
+	// The project's runner global service deploys the default runner while the cluster has its tag: untagging has
+	// Console drain it. Done for every registration this setup made, also one an interrupted up didn't record the
+	// runner for.
+	if st.Cluster != nil && st.Cluster.Created {
+		untagged, err := b.DetachRunner(st.Cluster)
+		if err != nil {
+			return err
+		}
+		if untagged && !slices.Contains(st.PendingRunners, bootstrap.DefaultRunnerName) {
+			st.PendingRunners = append(st.PendingRunners, bootstrap.DefaultRunnerName)
+			if err := st.Save(); err != nil {
+				return err
+			}
+		}
+	}
+	// Over a copy: RemoveRunner compacts st.Runners in place. The catalog's runner has no service of the CLI's, so
+	// this deletes only the services runner add created.
+	for _, r := range append([]state.Runner(nil), st.Runners...) {
+		if err := b.RemoveRunner(r); err != nil {
+			return err
+		}
+		st.RemoveRunner(r.Name)
+		if err := st.Save(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func skipSharedCleanup() bool {
 	return !k3s.UnitInstalled() || k3s.OtherClusterInstalled() || k3s.Inspect().OtherServer != ""
 }

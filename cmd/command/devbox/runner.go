@@ -47,6 +47,9 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
+	if name == bootstrap.DefaultRunnerName {
+		return fmt.Errorf("runner %s is the one the project's service catalog setup deploys; pick another name", name)
+	}
 	if st.Runner(name) != nil {
 		return fmt.Errorf("runner %s already exists", name)
 	}
@@ -67,14 +70,20 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 		return err
 	}
 
-	// The node and its sandbox support, without re-probing the host: up recorded them.
-	report, err := preflight.Run(ctx, kube, preflight.Options{SkipProbe: true, Sandbox: preflight.SandboxGVisor})
+	// The node, and its free disk when up could probe the host (its sandbox support is recorded). After
+	// up --skip-checks the probe is skipped here too, and --disk-budget is needed. With --disk-budget it isn't needed.
+	probe := st.KVMProbed && c.String("disk-budget") == ""
+	report, err := preflight.Run(ctx, kube, preflight.Options{SkipProbe: !probe, Sandbox: preflight.SandboxGVisor})
 	if err != nil {
 		return err
 	}
 	if report.Node == nil {
 		printReport(report)
 		return errors.New("the device's node isn't ready")
+	}
+	if probe && !report.Node.Probed {
+		// Say why before sizing asks for --disk-budget.
+		printReport(report)
 	}
 	sandbox := c.String("sandbox")
 	if sandbox == preflight.SandboxAuto || sandbox == "" {
@@ -85,14 +94,14 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 		return errors.New("microvm needs /dev/kvm, which plural devbox up didn't find on this node")
 	}
 
+	st.Charts = charts(c, st)
+	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Out: os.Stdout, ChartsURL: st.Charts.URL}
+
 	// Sizing fails, saying what's left, when another runner doesn't fit next to the existing ones.
-	runner, err := planRunner(c, st, report.Node, sandbox, name)
+	runner, err := planRunner(c, st, report.Node, sandbox, name, sharedDefaults(b, st.Project))
 	if err != nil {
 		return err
 	}
-
-	st.Charts = charts(c, st)
-	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Out: os.Stdout, ChartsURL: st.Charts.URL}
 	record, err := b.EnsureRunner(st.Cluster, *runner, st.Charts.RunnerVersion)
 	if err != nil {
 		return err
@@ -141,6 +150,9 @@ func (p *Plural) handleRunnerRemove(c *cli.Context) error {
 	r := st.Runner(name)
 	if r == nil {
 		return fmt.Errorf("no runner %s", name)
+	}
+	if r.Catalog {
+		return fmt.Errorf("runner %s comes from the project's service catalog setup and goes with plural devbox down", name)
 	}
 	if err := p.InitConsoleClient(c.String("token"), c.String("url")); err != nil {
 		return err

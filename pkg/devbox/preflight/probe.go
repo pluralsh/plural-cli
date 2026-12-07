@@ -27,11 +27,14 @@ const (
 )
 
 // probeScript reads the host through hostNetwork (so /proc/sys/net is the host's) and read-only hostPath mounts, and
-// prints key=value lines.
+// prints key=value lines. Free disk is that of the filesystem holding /var/lib/ate, where Agent Substrate keeps
+// devbox homes, snapshots and root filesystems, or /var/lib before Substrate creates it (bind mounts carry the
+// mounts below them, so a separate /var/lib/ate disk shows).
 const probeScript = `set -u
 if [ -c /host/dev/kvm ]; then echo kvm=1; else echo kvm=0; fi
 echo proxy_arp=$(cat /proc/sys/net/ipv4/conf/all/proxy_arp 2>/dev/null || echo 0)
-echo disk_free_kb=$(df -Pk /host/var/lib | awk 'NR==2 {print $4}')
+d=/host/var/lib/ate; [ -d "$d" ] || d=/host/var/lib
+echo disk_free_kb=$(df -Pk "$d" | awk 'NR==2 {print $4}')
 `
 
 // Probe is what the probe pod found on the host.
@@ -159,7 +162,7 @@ func RunProbe(ctx context.Context, client kubernetes.Interface, node string) (st
 
 func probeFix(err error) string {
 	if errors.Is(err, ErrProbeRejected) {
-		return "Allow the pod in kube-system, or re-run with --skip-checks and --sandbox set explicitly."
+		return "Allow the pod in kube-system, or re-run with --skip-checks, --sandbox and --disk-budget set explicitly."
 	}
 	return "Check that the node can pull " + ProbeImage + " and re-run."
 }

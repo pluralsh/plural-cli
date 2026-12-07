@@ -11,11 +11,10 @@ import (
 const (
 	// ChartsRepository is where Plural publishes the agent-substrate and devbox-runner charts.
 	ChartsRepository = "oci://ghcr.io/pluralsh/charts"
-	SubstrateChart   = "agent-substrate"
 	RunnerChart      = "devbox-runner"
-	// DefaultSubstrateVersion and DefaultRunnerVersion are the chart versions a new setup uses.
-	DefaultSubstrateVersion = "0.1.2"
-	DefaultRunnerVersion    = "0.1.0"
+	// DefaultRunnerVersion is the chart version runner add uses. The service catalog entry picks Agent Substrate's
+	// and the default runner's.
+	DefaultRunnerVersion = "0.1.0"
 
 	// SubstrateNamespace is the only namespace agent-substrate installs into.
 	SubstrateNamespace = "ate-system"
@@ -29,41 +28,6 @@ const (
 	DeviceTagName  = "plural.sh/devbox"
 	DeviceTagValue = "byod"
 )
-
-// SubstrateValues are agent-substrate's values for single-node devices. One project global service serves every
-// device in the project, so nothing here may depend on a device: both architectures' microVM assets are staged, both
-// sandbox configs are on (each runner picks its own), sizes are fixed, and the CloudNativePG operator is always
-// bundled (preflight warns about a cluster that already runs one).
-func SubstrateValues() (string, error) {
-	values := map[string]any{
-		// Wires Substrate to the deployment operator's devbox-gateway.
-		"devboxes":  map[string]any{"enabled": true},
-		"otel":      map[string]any{"endpoint": ""},
-		"apiServer": map[string]any{"replicas": 1},
-		"idpServer": map[string]any{"replicas": 1},
-		// RustFS on the node's disk: k3s's local-path provisioner doesn't enforce the size.
-		"rustfs":      map[string]any{"enabled": true, "persistence": map[string]any{"size": "50Gi"}},
-		"objectStore": map[string]any{"backend": "s3"},
-		"postgres": map[string]any{
-			"mode": "cnpg",
-			"cnpg": map[string]any{"instances": 1, "storage": map[string]any{"size": "2Gi"}},
-		},
-		"cloudnative-pg": map[string]any{"enabled": true},
-		"sandboxConfigs": map[string]any{
-			"gvisor":  map[string]any{"enabled": true},
-			"microvm": map[string]any{"enabled": true},
-		},
-		// Stages the microVM binaries into RustFS, where atelet fetches them; idempotent, skips what's there.
-		"assetStaging": map[string]any{"enabled": true, "arches": []string{"amd64", "arm64"}},
-		// Byte budgets for atelet's file caches; the defaults (50Gi, 10Gi) assume a dedicated cloud disk.
-		"atelet": map[string]any{
-			"snapshotCacheMaxBytes":     int64(10 << 30),
-			"sandboxAssetCacheMaxBytes": int64(2 << 30),
-		},
-	}
-	out, err := yaml.Marshal(values)
-	return string(out), err
-}
 
 // Runner is what `up` and `runner add` ask for.
 type Runner struct {
@@ -107,6 +71,10 @@ func RunnerValues(r Runner) (string, error) {
 				"limits":   map[string]any{"cpu": r.Plan.WorkerCPU.String(), "memory": r.Plan.WorkerMemory.String()},
 			},
 		},
+	}
+	// The operator then sizes instances against the disk too, so a device's disk can't fill with devboxes.
+	if !r.Plan.DiskSize.IsZero() {
+		spec["workerPool"].(map[string]any)["diskSize"] = r.Plan.DiskSize.String()
 	}
 	if r.Image != "" {
 		spec["image"] = r.Image

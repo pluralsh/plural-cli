@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AlecAivazis/survey/v2"
 	"github.com/urfave/cli"
+	"golang.org/x/term"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
@@ -43,6 +45,26 @@ func (p *Plural) handleUp(c *cli.Context) error {
 		return err
 	}
 
+	// 0. The project the service catalog set up, before anything changes on the host.
+	if err := sameAsRecorded("--project", c.String("project"), projectNameOf(st)); err != nil {
+		return err
+	}
+	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Agent: &agent{p: p}, Out: os.Stdout}
+	projectName := firstOf(c.String("project"), projectNameOf(st))
+	if projectName == "" {
+		if projectName, err = pickProject(b); err != nil {
+			return err
+		}
+	}
+	if err := useProject(b, st, projectName); err != nil {
+		return err
+	}
+	for _, flag := range []string{"runner-chart-version", "charts-url"} {
+		if c.IsSet(flag) {
+			utils.Warn("--%s only applies to plural devbox runner add: the project's service catalog setup picks the default runner's chart\n", flag)
+		}
+	}
+
 	// 1. The cluster.
 	if err := ensureCluster(ctx, c, st); err != nil {
 		if errors.Is(err, errPrinted) {
@@ -70,22 +92,90 @@ func (p *Plural) handleUp(c *cli.Context) error {
 		st.KVM, st.KVMProbed = report.Node.KVM, true
 	}
 
-	// 3. Console: project, cluster and agent, then the substrate and runner services.
-	projectName, handle, err := deviceNames(c, st, dev.uid)
+	// 3. Console: the cluster with its default runner's sizes, and the agent. Console deploys Agent Substrate and the
+	// runner from the project's global services.
+	handle, err := deviceName(c, st, dev.uid)
 	if err != nil {
 		return err
 	}
 	st.Charts = charts(c, st)
-	b := &bootstrap.Bootstrapper{Console: p.ConsoleClient, Agent: &agent{p: p}, Out: os.Stdout, ChartsURL: st.Charts.URL}
-	if err := registerDevice(ctx, b, st, dev, projectName, handle); err != nil {
+	runner, err := planDefaultRunner(c, b, st, report)
+	if err != nil {
 		return err
 	}
-	if err := ensureServices(c, b, st, report); err != nil {
+	if err := registerDevice(ctx, b, st, dev, handle, runner); err != nil {
 		return err
 	}
 
 	utils.Success("Device %s is registered in project %s on %s\n", handle, projectName, st.ConsoleURL)
 	return waitForRunners(ctx, c, st, dev)
+}
+
+// pickProject asks which of the projects the service catalog set up for devices this one joins.
+func pickProject(b *bootstrap.Bootstrapper) (string, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return "", fmt.Errorf("pass the device's project with --project: a project the service catalog set up for devices. To make one, %s", bootstrap.CatalogHint)
+	}
+	projects, err := b.DeviceProjects()
+	if err != nil {
+		return "", err
+	}
+	if len(projects) == 0 {
+		return "", fmt.Errorf("no project you can read is set up for devices yet: %s", bootstrap.CatalogHint)
+	}
+	var name string
+	prompt := &survey.Select{Message: "Project for this device:", Options: projects}
+	if err := survey.AskOne(prompt, &name, survey.WithValidator(survey.Required)); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// useProject records the device's project, after checking the service catalog set it up. The project and its
+// Agent Substrate are the catalog's, so down never deletes them.
+func useProject(b *bootstrap.Bootstrapper, st *state.State, name string) error {
+	project, substrate, err := b.DeviceProject(name)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Using project %s and its Agent Substrate (%s)\n", project.Name, substrate.Name)
+	st.Project, st.Substrate = project, substrate
+	return st.Save()
+}
+
+// planDefaultRunner sizes the default runner from the node, the sizing flags and the project's shared settings. Its
+// agents, image and SCM connections come from the project's catalog setup instead. A re-run keeps its sandbox
+// class, which can't change once the runner exists.
+func planDefaultRunner(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, report *preflight.Report) (*bootstrap.Runner, error) {
+	for _, flag := range []string{"agent", "image", "scm-connection"} {
+		if c.IsSet(flag) {
+			utils.Warn("Ignoring --%s: the default runner's agents, image and SCM connections come from the project's service catalog setup; runner add uses it\n", flag)
+		}
+	}
+	sandbox := report.Sandbox
+	if own := st.Runner(bootstrap.DefaultRunnerName); own != nil && own.SandboxClass != "" {
+		if c.IsSet("sandbox") && c.String("sandbox") != preflight.SandboxAuto && c.String("sandbox") != own.SandboxClass {
+			return nil, fmt.Errorf("the default runner runs %s devboxes, which can't change to %s", own.SandboxClass, c.String("sandbox"))
+		}
+		sandbox = own.SandboxClass
+	}
+	return sizeRunner(c, st, report.Node, sandbox, bootstrap.DefaultRunnerName, sharedDefaults(b, st.Project))
+}
+
+// recordDefaultRunner records the catalog's default runner with its plan.
+func recordDefaultRunner(st *state.State, r *bootstrap.Runner) {
+	st.SetRunner(state.Runner{
+		Name:           r.Name,
+		Catalog:        true,
+		SandboxClass:   r.Sandbox,
+		InstanceCPU:    r.Plan.InstanceCPU.String(),
+		InstanceMemory: r.Plan.InstanceMemory.String(),
+		InstanceDisk:   r.Plan.InstanceDisk.String(),
+		WorkerCPU:      r.Plan.WorkerCPU.String(),
+		WorkerMemory:   r.Plan.WorkerMemory.String(),
+		MaxInstances:   r.Plan.MaxInstances,
+		DiskBudget:     bootstrap.DeviceRunnerOf(*r).DiskSize,
+	})
 }
 
 // device is the device cluster up works on, with its identity checked against the state file.
@@ -133,22 +223,20 @@ func pinDevice(ctx context.Context, st *state.State) (*device, error) {
 	return &device{kube: kube, dyn: dyn, uid: uid}, st.Save()
 }
 
-// deviceNames picks the project and cluster names. A re-run keeps the recorded ones: switching would leave the
-// first registration, its agent and its shared substrate behind.
-func deviceNames(c *cli.Context, st *state.State, uid string) (string, string, error) {
-	if err := sameAsRecorded("--project", c.String("project"), projectNameOf(st)); err != nil {
-		return "", "", err
-	}
+// deviceName picks the cluster's handle. A re-run keeps the recorded one: switching would leave the first
+// registration and its agent behind.
+func deviceName(c *cli.Context, st *state.State, uid string) (string, error) {
 	if err := sameAsRecorded("--name", c.String("name"), clusterHandleOf(st)); err != nil {
-		return "", "", err
+		return "", err
 	}
 	host, _ := os.Hostname()
-	defaultName := naming.Default(host, uid)
-	return firstOf(c.String("project"), projectNameOf(st), defaultName), firstOf(c.String("name"), clusterHandleOf(st), defaultName), nil
+	return firstOf(c.String("name"), clusterHandleOf(st), naming.Default(host, uid)), nil
 }
 
-// registerDevice ensures the project, the cluster's registration and the agent, saving the state after each step.
-func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.State, dev *device, projectName, handle string) error {
+// registerDevice ensures the cluster's registration, carrying the default runner's sizes, and the agent, saving the
+// state after each step. The default runner is recorded as soon as the registration is, since Console may deploy it
+// from then on, so a down after an interrupted up still removes it.
+func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.State, dev *device, handle string, runner *bootstrap.Runner) error {
 	// A new registration replaces the cluster's deployment operator, and with it the registration that operator
 	// serves: refuse a cluster another Console registration already manages. A setup with a registration on record
 	// installed the operator itself.
@@ -164,24 +252,12 @@ func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.St
 		}
 	}
 
-	project, err := b.EnsureProject(projectName)
-	if err != nil {
-		return err
-	}
-	// Reusing the project on a re-run doesn't make it someone else's: keep whether this CLI created it.
-	if st.Project != nil && st.Project.ID == project.ID {
-		project.Created = project.Created || st.Project.Created
-	}
-	st.Project = project
-	if err := st.Save(); err != nil {
-		return err
-	}
-
-	cluster, token, reinstallAgent, err := b.EnsureCluster(handle, dev.uid, st.Project)
+	cluster, token, reinstallAgent, err := b.EnsureCluster(handle, dev.uid, st.Project, bootstrap.DeviceRunnerOf(*runner))
 	if err != nil {
 		return err
 	}
 	st.Cluster = cluster
+	recordDefaultRunner(st, runner)
 	if err := st.Save(); err != nil {
 		return err
 	}
@@ -195,37 +271,6 @@ func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.St
 		return err
 	}
 	return b.EnsureAgent(cluster, token, reinstallAgent)
-}
-
-// ensureServices ensures the project's substrate global service and, on a device without runners, the default one.
-func ensureServices(c *cli.Context, b *bootstrap.Bootstrapper, st *state.State, report *preflight.Report) error {
-	substrate, err := b.EnsureSubstrate(st.Project, firstOf(st.Charts.SubstrateVersion, bootstrap.DefaultSubstrateVersion))
-	if err != nil {
-		return err
-	}
-	// Reusing it on a re-run doesn't make it another device's: keep whether this device created it.
-	if st.Substrate != nil && st.Substrate.GlobalServiceID == substrate.GlobalServiceID {
-		substrate.Created = substrate.Created || st.Substrate.Created
-	}
-	st.Substrate = substrate
-	if err := st.Save(); err != nil {
-		return err
-	}
-
-	const runnerName = "default"
-	if len(st.Runners) > 0 {
-		return nil
-	}
-	runner, err := planRunner(c, st, report.Node, report.Sandbox, runnerName)
-	if err != nil {
-		return err
-	}
-	record, err := b.EnsureRunner(st.Cluster, *runner, st.Charts.RunnerVersion)
-	if err != nil {
-		return err
-	}
-	st.SetRunner(*record)
-	return st.Save()
 }
 
 // waitForRunners waits until the device's runners are ready, unless --wait is 0, printing each runner's status as it
@@ -273,9 +318,69 @@ func runnerStatus(ctx context.Context, dyn dynamic.Interface, name string) strin
 	}
 }
 
-// planRunner sizes a runner from the node's capacity and what the device's other runners already hold.
-func planRunner(c *cli.Context, st *state.State, node *preflight.Node, sandbox, name string) (*bootstrap.Runner, error) {
+// sharedDefaults reads the project's shared runner settings. Without them, or without the access to read them,
+// the runner gets its flags and the built-in defaults.
+func sharedDefaults(b *bootstrap.Bootstrapper, project *state.Project) *bootstrap.RunnerDefaults {
+	if project == nil {
+		return nil
+	}
+	d, err := b.RunnerDefaults(project)
+	if err != nil {
+		utils.Warn("Not using the project's shared runner settings: %v. Reading them needs read access to project %s.\n", err, project.Name)
+		return nil
+	}
+	if d != nil {
+		fmt.Printf("Using project %s's shared runner settings where no flag is given (see plural devbox defaults get)\n", project.Name)
+	}
+	return d
+}
+
+func firstNonEmpty(values ...[]string) []string {
+	for _, v := range values {
+		if len(v) > 0 {
+			return v
+		}
+	}
+	return nil
+}
+
+// planRunner plans a runner: its sizes (sizeRunner), and its agents, image and SCM connections, where flags win over
+// the project's shared settings (defaults, which may be nil), which win over the built-in defaults.
+func planRunner(c *cli.Context, st *state.State, node *preflight.Node, sandbox, name string, defaults *bootstrap.RunnerDefaults) (*bootstrap.Runner, error) {
+	var shared bootstrap.RunnerDefaults
+	if defaults != nil {
+		shared = *defaults
+	}
+	runner, err := sizeRunner(c, st, node, sandbox, name, defaults)
+	if err != nil {
+		return nil, err
+	}
+	agents := firstNonEmpty(c.StringSlice("agent"), shared.Agents, []string{"claude"})
+	if err := bootstrap.ValidateAgents(agents); err != nil {
+		return nil, err
+	}
+	runner.Agents = agents
+	runner.Image = firstOf(c.String("image"), shared.Image)
+	runner.SCMConnections = firstNonEmpty(c.StringSlice("scm-connection"), shared.SCMConnections)
+	return runner, nil
+}
+
+// sizeRunner sizes a runner from the node's capacity and what the device's other runners already hold. For each
+// size, a flag wins over what the runner was last planned with (a re-run of up keeps it), which wins over the
+// project's shared settings (defaults, which may be nil), which win over the built-in defaults.
+func sizeRunner(c *cli.Context, st *state.State, node *preflight.Node, sandbox, name string, defaults *bootstrap.RunnerDefaults) (*bootstrap.Runner, error) {
+	var shared bootstrap.RunnerDefaults
+	if defaults != nil {
+		shared = *defaults
+	}
+	var own state.Runner
+	if r := st.Runner(name); r != nil {
+		own = *r
+	}
 	in := capacity.Input{NodeCPU: node.CPU, NodeMemory: node.Memory, MicroVM: sandbox == preflight.SandboxMicroVM, MaxInstances: int32(c.Int("max-instances"))}
+	if !c.IsSet("max-instances") && own.MaxInstances > 0 {
+		in.MaxInstances = own.MaxInstances
+	}
 	for _, r := range st.Runners {
 		if r.Name == name {
 			continue
@@ -291,32 +396,83 @@ func planRunner(c *cli.Context, st *state.State, node *preflight.Node, sandbox, 
 		in.UsedCPU.Add(cpu)
 		in.UsedMemory.Add(memory)
 	}
-	for flag, target := range map[string]**resource.Quantity{"cpu": &in.InstanceCPU, "memory": &in.InstanceMemory, "disk": &in.InstanceDisk} {
-		if v := c.String(flag); v != "" {
+	for _, size := range []struct {
+		flag, recorded, shared string
+		target                 **resource.Quantity
+	}{
+		{"cpu", own.InstanceCPU, shared.CPU, &in.InstanceCPU},
+		{"memory", own.InstanceMemory, shared.Memory, &in.InstanceMemory},
+		{"disk", own.InstanceDisk, shared.Disk, &in.InstanceDisk},
+	} {
+		v, from := c.String(size.flag), "--"+size.flag
+		if v == "" {
+			v, from = size.recorded, "runner "+name+"'s "+size.flag+" in the state file"
+		}
+		if v == "" {
+			v, from = size.shared, "the project's shared "+size.flag
+		}
+		if v != "" {
 			q, err := resource.ParseQuantity(v)
 			if err != nil {
-				return nil, fmt.Errorf("--%s %q: %w", flag, v, err)
+				return nil, fmt.Errorf("%s %q: %w", from, v, err)
 			}
-			*target = &q
+			*size.target = &q
 		}
 	}
+	budget, err := diskBudget(c.String("disk-budget"), st, node, name)
+	if err != nil {
+		return nil, err
+	}
+	in.DiskBudget = budget
 	plan, err := capacity.Size(in)
 	if err != nil {
 		return nil, err
 	}
+	return &bootstrap.Runner{Name: name, Sandbox: sandbox, Plan: *plan}, nil
+}
 
-	agents := c.StringSlice("agent")
-	if len(agents) == 0 {
-		agents = []string{"claude"}
+// diskBudget is the node disk runner name may fill: --disk-budget, else the budget it was set up with, else the
+// free space the host probe found less the budgets of the device's other runners. Their devboxes' current use is
+// already out of the free space, so this errs on the small side. Without a probe there's nothing to go by.
+func diskBudget(flag string, st *state.State, node *preflight.Node, name string) (*resource.Quantity, error) {
+	if flag != "" {
+		q, err := resource.ParseQuantity(flag)
+		if err != nil {
+			return nil, fmt.Errorf("--disk-budget %q: %w", flag, err)
+		}
+		if q.Sign() <= 0 {
+			return nil, fmt.Errorf("--disk-budget must be more than zero, got %s", q.String())
+		}
+		return &q, nil
 	}
-	return &bootstrap.Runner{
-		Name:           name,
-		Sandbox:        sandbox,
-		Agents:         agents,
-		Image:          c.String("image"),
-		SCMConnections: c.StringSlice("scm-connection"),
-		Plan:           *plan,
-	}, nil
+	if own := st.Runner(name); own != nil && own.DiskBudget != "" {
+		q, err := resource.ParseQuantity(own.DiskBudget)
+		if err != nil {
+			return nil, fmt.Errorf("runner %s's disk budget in the state file: %w", name, err)
+		}
+		return &q, nil
+	}
+	if node == nil || !node.Probed {
+		return nil, errors.New("set --disk-budget: without the host probe the CLI can't see how much disk the node has for devboxes")
+	}
+	budget := node.DiskFree.DeepCopy()
+	var others resource.Quantity
+	for _, r := range st.Runners {
+		if r.Name == name {
+			continue
+		}
+		q, err := resource.ParseQuantity(r.DiskBudget)
+		if err != nil {
+			return nil, fmt.Errorf("runner %s's disk budget in the state file: %w", r.Name, err)
+		}
+		others.Add(q)
+	}
+	budget.Sub(others)
+	if budget.Sign() <= 0 {
+		return nil, fmt.Errorf("no disk left for runner %s: %s is free under /var/lib/ate and the device's other runners have %s budgeted; free up space or set --disk-budget",
+			name, node.DiskFree.String(), others.String())
+	}
+	return &budget, nil
 }
 
 type agent struct {
@@ -400,25 +556,17 @@ func clusterHandleOf(st *state.State) string {
 	return st.Cluster.Handle
 }
 
-// charts is the chart repository and versions to use: the flags when given, else what up or runner add last used,
-// else the defaults. So later runners, and an up without the flags, keep the repository the device uses. The
-// agent-substrate version is only kept when it was chosen (--substrate-version): it only matters for a new project's
-// service, which should otherwise get the running CLI's default rather than the one an older CLI recorded.
+// charts is the chart repository and runner chart version runner add uses: the flags when given, else what was last
+// used, else the defaults. So later runners keep the repository the device uses. The catalog's global services pick
+// Agent Substrate's and the default runner's charts.
 func charts(c *cli.Context, st *state.State) *state.Charts {
 	out := state.Charts{URL: c.String("charts-url"), RunnerVersion: c.String("runner-chart-version")}
-	if c.IsSet("substrate-version") {
-		out.SubstrateVersion = c.String("substrate-version")
-	}
 	if st.Charts != nil {
 		if !c.IsSet("charts-url") && st.Charts.URL != "" {
 			out.URL = st.Charts.URL
 		}
 		if !c.IsSet("runner-chart-version") && st.Charts.RunnerVersion != "" {
 			out.RunnerVersion = st.Charts.RunnerVersion
-		}
-		// runner add has no --substrate-version, so it keeps the recorded one.
-		if !c.IsSet("substrate-version") && st.Charts.SubstrateVersion != "" {
-			out.SubstrateVersion = st.Charts.SubstrateVersion
 		}
 	}
 	return &out

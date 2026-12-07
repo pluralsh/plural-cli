@@ -42,6 +42,18 @@ func SubstrateGlobalService(project string) string {
 	return "devbox-substrate-" + project
 }
 
+// RunnerGlobalService is the name of the global service the devbox-device catalog entry makes for a project's default
+// runners. The CLI never creates it, so it tells a project the catalog set up.
+func RunnerGlobalService(project string) string {
+	return "devbox-runner-" + project
+}
+
+// RunnerDefaults is the name of the service context holding a project's shared runner settings. Service context
+// names are unique across a Console, so it carries the project's ID, which, unlike its name, never changes.
+func RunnerDefaults(projectID string) string {
+	return "devbox-runner-defaults-" + projectID
+}
+
 // RunnerService is the name of a runner's service on its device cluster.
 func RunnerService(runner string) string {
 	return "devbox-runner-" + runner
