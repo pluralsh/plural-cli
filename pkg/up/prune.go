@@ -23,21 +23,20 @@ func (c *Context) Prune() error {
 	if err := c.runCheckpoint(c.Manifest.Checkpoint, "prune:mgmt", func() error {
 		utils.Highlight("\nCleaning up unneeded resources...\n\n")
 
+		// console.tf resources are counted by var.use_cli, so CLI state uses [0].
 		toRemove := []string{
-			"null_resource.console",
-			"helm_release.certmanager",
-			"helm_release.flux",
-			"helm_release.runtime",
-			"helm_release.console",
+			"null_resource.console[0]",
+			"helm_release.certmanager[0]",
+			"helm_release.flux[0]",
+			"helm_release.runtime[0]",
+			"helm_release.console[0]",
 			"kubernetes_namespace.infra",
 			"kubernetes_secret.runtime_config",
 			"kubernetes_secret.console_config",
 		}
 
 		for _, field := range toRemove {
-			if err := stateRm("./terraform/mgmt", field); err != nil {
-				return err
-			}
+			stateRmBestEffort("./terraform/mgmt", field)
 		}
 		return nil
 	}); err != nil {
@@ -85,21 +84,12 @@ func (c *Context) pruneBYOK() error {
 	return c.runCheckpoint(c.Manifest.Checkpoint, "prune:mgmt", func() error {
 		utils.Highlight("\nCleaning up unneeded resources...\n\n")
 
-		// These may or may not be in state depending on install_prereqs value.
-		stateRmBestEffort("./terraform/mgmt", "helm_release.certmanager")
-		stateRmBestEffort("./terraform/mgmt", "helm_release.flux")
-
-		// These are always created for BYOK.
-		required := []string{
-			"null_resource.console",
-			"helm_release.runtime",
-			"helm_release.console",
-		}
-		for _, field := range required {
-			if err := stateRm("./terraform/mgmt", field); err != nil {
-				return err
-			}
-		}
+		// These may or may not be in state depending on install_prereqs / use_cli.
+		stateRmBestEffort("./terraform/mgmt", "helm_release.certmanager[0]")
+		stateRmBestEffort("./terraform/mgmt", "helm_release.flux[0]")
+		stateRmBestEffort("./terraform/mgmt", "null_resource.console[0]")
+		stateRmBestEffort("./terraform/mgmt", "helm_release.runtime[0]")
+		stateRmBestEffort("./terraform/mgmt", "helm_release.console[0]")
 
 		_ = os.Remove("./terraform/mgmt/console.tf")
 		_ = os.Remove("./terraform/mgmt/config_secrets.tf")
