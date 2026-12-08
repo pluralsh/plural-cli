@@ -30,9 +30,9 @@ func (c *Context) Prune() error {
 			"helm_release.flux[0]",
 			"helm_release.runtime[0]",
 			"helm_release.console[0]",
-			"kubernetes_namespace.infra",
-			"kubernetes_secret.runtime_config",
-			"kubernetes_secret.console_config",
+			"kubernetes_namespace.infra[0]",
+			"kubernetes_secret.runtime_config[0]",
+			"kubernetes_secret.console_config[0]",
 		}
 
 		for _, field := range toRemove {
