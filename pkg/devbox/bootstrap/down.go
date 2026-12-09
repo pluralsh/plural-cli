@@ -25,6 +25,21 @@ func (b *Bootstrapper) RemoveRunner(r state.Runner) error {
 	return nil
 }
 
+// ClusterGone reports whether Console no longer has the cluster, as after it was detached there.
+func (b *Bootstrapper) ClusterGone(cluster *state.Cluster) (bool, error) {
+	if cluster == nil || cluster.ID == "" {
+		return true, nil
+	}
+	existing, err := b.Console.GetCluster(&cluster.ID, nil)
+	if consoleerrors.NotFound(err) || (err == nil && existing == nil) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("looking up cluster %s in Console: %w", cluster.Handle, err)
+	}
+	return false, nil
+}
+
 // RemoveCluster takes the cluster out of Console and reports whether it's gone. With detach, Console forgets it
 // without touching what runs on it, for when the cluster itself is about to be deleted. Otherwise Console has the
 // agent delete the cluster's services first, in the background: RemoveCluster waits up to timeout for that, and a

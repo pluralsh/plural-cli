@@ -152,15 +152,27 @@ func (p *Plural) removeFromConsole(c *cli.Context, st *state.State, purge bool) 
 const clusterRemovalWait = 5 * time.Minute
 
 // removeSandboxConfigs deletes the device's SandboxConfigs once its runners are gone, and reports whether
-// everything went within clusterRemovalWait. A cluster it can't reach, or that isn't the device's anymore, is
-// skipped: its agent can't remove anything either, and Console's removal shouldn't wait on it.
+// everything went within clusterRemovalWait. When this machine can't reach the cluster, it's skipped only once
+// Console no longer has the cluster (detached there, as a dead cluster's agent can't remove anything). Otherwise the
+// agent may still be running and would delete Agent Substrate's controller before the SandboxConfigs are gone, so down
+// stops and keeps the cleanup pending.
 func removeSandboxConfigs(ctx context.Context, b *bootstrap.Bootstrapper, st *state.State) (bool, error) {
 	kube, dyn, err := clients(st.Kubeconfig)
 	if err == nil {
 		err = kubeconfig.Verify(ctx, kube, st.KubeSystemUID)
 	}
 	if err != nil {
-		utils.Warn("Skipped deleting Agent Substrate's SandboxConfigs first, as the device cluster isn't reachable: %s\n", err)
+		gone, gerr := b.ClusterGone(st.Cluster)
+		if gerr != nil {
+			return false, gerr
+		}
+		if !gone {
+			return false, fmt.Errorf("can't use the device cluster to delete Agent Substrate's SandboxConfigs: %w. "+
+				"If the cluster is gone for good, detach cluster %s in Console, then run plural devbox down again. "+
+				"Otherwise fix access through %s and run it again",
+				err, st.Cluster.Handle, st.Kubeconfig)
+		}
+		utils.Warn("Skipped deleting Agent Substrate's SandboxConfigs, as Console no longer has cluster %s: %s\n", st.Cluster.Handle, err)
 		return true, nil
 	}
 	owner, err := b.SubstrateServiceID(st.Cluster)
@@ -214,9 +226,6 @@ func purgeLocal(c *cli.Context, st *state.State) error {
 	return nil
 }
 
-// skipSharedCleanup reports whether the purge must leave host-wide network state alone: another k3s, RKE2 or kubelet
-// is installed or running here and uses it too, or the CLI's own unit was never installed (a first run that stopped
-// before its root steps), so none of that state is this cluster's.
 // removeRunners removes the device's runners from Console and records them as pending, so down waits for their
 // DevboxRunners before deleting Agent Substrate's SandboxConfigs.
 func removeRunners(b *bootstrap.Bootstrapper, st *state.State) error {
@@ -258,6 +267,9 @@ func removeRunners(b *bootstrap.Bootstrapper, st *state.State) error {
 	return nil
 }
 
+// skipSharedCleanup reports whether the purge must leave host-wide network state alone: another k3s, RKE2 or kubelet
+// is installed or running here and uses it too, or the CLI's own unit was never installed (a first run that stopped
+// before its root steps), so none of that state is this cluster's.
 func skipSharedCleanup() bool {
 	return !k3s.UnitInstalled() || k3s.OtherClusterInstalled() || k3s.Inspect().OtherServer != ""
 }

@@ -115,8 +115,9 @@ func (p *Plural) commands() []cli.Command {
 		{
 			Name:  "defaults",
 			Usage: "manages the runner settings the devices of this machine's project share",
-			Description: "Shared settings live in a service context of the project, so every device in it uses them: plural devbox up and " +
-				"runner add take them where no flag is given. Sizing that depends on the device (--max-instances, --disk-budget, " +
+			Description: "Shared settings live in a service context of the project, so every device in it uses them: runner add takes them " +
+				"where no flag is given. The default runner plural devbox up registers takes only cpu, memory and disk from them, as its " +
+				"agents, image and SCM connections come from the project's devbox-device service catalog entry. Sizing that depends on the device (--max-instances, --disk-budget, " +
 				"--sandbox) stays per device. Reading them needs read access to the project, and saving them write access. " +
 				"Runners that exist already keep their settings.",
 			Subcommands: []cli.Command{

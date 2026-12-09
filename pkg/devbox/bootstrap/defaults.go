@@ -15,7 +15,8 @@ import (
 )
 
 // RunnerDefaults are the runner settings a project's devices share, kept in a service context of the project
-// (naming.RunnerDefaults). up and runner add use them where no flag is given. Sizing that depends on the device (how
+// (naming.RunnerDefaults). runner add uses them where no flag is given, and the default runner only their sizes, as the
+// service catalog sets its agents, image and SCM connections. Sizing that depends on the device (how
 // many devboxes run at once, the disk budget, the sandbox) stays per device. Deleting the project deletes them.
 type RunnerDefaults struct {
 	Agents         []string `json:"agents,omitempty"`

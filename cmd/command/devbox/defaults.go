@@ -72,7 +72,8 @@ func (p *Plural) handleDefaultsSet(c *cli.Context) error {
 	if err := b.SaveRunnerDefaults(st.Project, d); err != nil {
 		return fmt.Errorf("%w (saving them needs write access to project %s)", err, st.Project.Name)
 	}
-	fmt.Printf("Saved the shared runner settings of project %s. New runners on its devices use them where no flag is given:\n", st.Project.Name)
+	fmt.Printf("Saved the shared runner settings of project %s. New runners on its devices use them where no flag is given, "+
+		"except that the default runner takes only cpu, memory and disk (its agents, image and SCM connections come from the service catalog):\n", st.Project.Name)
 	printDefaults(d)
 	return nil
 }

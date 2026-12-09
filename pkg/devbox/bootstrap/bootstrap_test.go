@@ -388,6 +388,34 @@ func TestRemoveCluster(t *testing.T) {
 	})
 }
 
+func TestClusterGone(t *testing.T) {
+	cluster := &state.Cluster{ID: "c1", Handle: "devbox-orin-abc123", Created: true}
+
+	t.Run("gone once Console no longer has the cluster", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		client.On("GetCluster", &cluster.ID, (*string)(nil)).Return(nil, notFound())
+		gone, err := b.ClusterGone(cluster)
+		require.NoError(t, err)
+		assert.True(t, gone)
+	})
+
+	t.Run("not gone while Console has it", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		client.On("GetCluster", &cluster.ID, (*string)(nil)).Return(&consoleclient.ClusterFragment{ID: cluster.ID}, nil)
+		gone, err := b.ClusterGone(cluster)
+		require.NoError(t, err)
+		assert.False(t, gone)
+	})
+
+	t.Run("reports Console errors", func(t *testing.T) {
+		b, client, _ := newBootstrapper(t)
+		client.On("GetCluster", &cluster.ID, (*string)(nil)).Return(nil, errors.New("unauthorized"))
+		gone, err := b.ClusterGone(cluster)
+		assert.ErrorContains(t, err, "unauthorized")
+		assert.False(t, gone)
+	})
+}
+
 func runner() bootstrap.Runner {
 	return bootstrap.Runner{
 		Name:    "default",
