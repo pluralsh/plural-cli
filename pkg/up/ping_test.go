@@ -48,41 +48,43 @@ func fakeDynamic(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
 		map[schema.GroupVersionResource]string{certificateGVR: "CertificateList"}, objects...)
 }
 
-func TestCertificatesReady(t *testing.T) {
+func TestCertificateErrors(t *testing.T) {
 	tests := []struct {
-		name      string
-		certs     []kubernetes.Certificate
-		want      string
-		permanent bool
+		name    string
+		certs   []kubernetes.Certificate
+		pending string
+		failed  string
 	}{
 		{name: "none"},
 		{name: "all ready", certs: []kubernetes.Certificate{{Name: "a", Ready: true}, {Name: "b", Ready: true}}},
 		{
-			name:  "not ready with message",
-			certs: []kubernetes.Certificate{{Name: "a", Ready: true}, {Name: "console-tls", Message: "Issuing certificate as Secret does not exist"}},
-			want:  "certificate plrl-console/console-tls is not ready: Issuing certificate as Secret does not exist",
+			name:    "pending with message",
+			certs:   []kubernetes.Certificate{{Name: "a", Ready: true}, {Name: "console-tls", Message: "Issuing certificate as Secret does not exist"}},
+			pending: "certificate plrl-console/console-tls is not ready: Issuing certificate as Secret does not exist",
 		},
 		{
-			name:  "not ready without message",
-			certs: []kubernetes.Certificate{{Name: "console-tls"}},
-			want:  "certificate plrl-console/console-tls is not ready",
+			name:    "pending without message",
+			certs:   []kubernetes.Certificate{{Name: "console-tls"}},
+			pending: "certificate plrl-console/console-tls is not ready",
 		},
 		{
-			name:      "failed wins over pending",
-			certs:     []kubernetes.Certificate{{Name: "pending"}, {Name: "console-tls", Failed: true, Message: "order rejected"}},
-			want:      "certificate plrl-console/console-tls failed to issue: order rejected",
-			permanent: true,
+			name:    "pending and failed are reported separately",
+			certs:   []kubernetes.Certificate{{Name: "old", Failed: true, Message: "order rejected"}, {Name: "console-tls"}, {Name: "later"}},
+			pending: "certificate plrl-console/console-tls is not ready",
+			failed:  "certificate plrl-console/old failed to issue: order rejected",
 		},
+	}
+	message := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		return err.Error()
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := certificatesReady("plrl-console", tt.certs)
-			if tt.want == "" {
-				assert.NoError(t, err)
-				return
-			}
-			assert.EqualError(t, err, tt.want)
-			assert.Equal(t, tt.permanent, errors.As(err, &permanentError{}))
+			pending, failed := certificateErrors("plrl-console", tt.certs)
+			assert.Equal(t, tt.pending, message(pending))
+			assert.Equal(t, tt.failed, message(failed))
 		})
 	}
 }
@@ -164,7 +166,7 @@ func TestConsoleAttempt(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	t.Run("a successful ping wins over a failed certificate", func(t *testing.T) {
+	t.Run("a successful ping wins over a pending certificate", func(t *testing.T) {
 		pings := 0
 		up := func(context.Context) bool { pings++; return pings > 1 }
 		// the first attempt fails the ping and sees a pending certificate, the second answers
@@ -205,12 +207,26 @@ func TestConsoleAttempt(t *testing.T) {
 			": certificate plrl-console/console-tls is not ready: Issuing certificate as Secret does not exist")
 	})
 
-	t.Run("a failed certificate ends the wait at once", func(t *testing.T) {
+	t.Run("a failed certificate keeps the full grace period and is named", func(t *testing.T) {
+		start := time.Now()
 		pings := 0
-		err := run(time.Minute, time.Minute, func(context.Context) bool { pings++; return false }, certificates(failed))
+		err := run(50*time.Millisecond, time.Minute, func(context.Context) bool { pings++; return false }, certificates(failed))
 		assert.EqualError(t, err, "TLS certificate for console.example.com could not be issued, "+inspect+
 			": certificate plrl-console/console-tls failed to issue: order rejected")
-		assert.Equal(t, 1, pings)
+		assert.Greater(t, pings, 1)
+		assert.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond)
+	})
+
+	t.Run("a successful ping wins over a failed certificate", func(t *testing.T) {
+		pings := 0
+		up := func(context.Context) bool { pings++; return pings > 3 }
+		assert.NoError(t, run(time.Minute, time.Minute, up, certificates(failed)))
+	})
+
+	t.Run("a pending certificate still extends the wait beside a failed one", func(t *testing.T) {
+		start := time.Now()
+		up := func(context.Context) bool { return time.Since(start) > 100*time.Millisecond }
+		assert.NoError(t, run(10*time.Millisecond, time.Minute, up, certificates(append(failed, pending...))))
 	})
 }
 

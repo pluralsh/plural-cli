@@ -18,7 +18,7 @@ type Certificate struct {
 	Name  string
 	Ready bool
 	// Failed is set when the last issuance attempt failed. cert-manager only retries
-	// after a backoff of an hour or more, so waiting on it is pointless.
+	// after a backoff of an hour or more.
 	Failed bool
 	// Message says why the certificate isn't ready: the failure reason when Failed,
 	// otherwise the Ready condition's message.

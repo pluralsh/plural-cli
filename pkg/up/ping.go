@@ -83,7 +83,8 @@ func doTestDns(ctx context.Context, domain string) error {
 //
 // cert-manager's Certificate is consulted only after a failed ping, to explain it. ACME issuance
 // can take far longer than the ping's usual allowance (~15 minutes has been seen), so while the
-// certificate is still being issued the wait is extended, and if issuance failed it ends early.
+// certificate is still being issued the wait is extended. A failed issuance doesn't change the
+// timing, only the error, so this never fails sooner than the plain ping would.
 func (c *Context) pingConsole(namespace, host string) error {
 	url := fmt.Sprintf("https://%s", host)
 	attempt := consoleAttempt(namespace, host, defaultRetryTimeout, certificateTimeout,
@@ -127,23 +128,27 @@ func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
 			return nil
 		}
 
-		certErr := certificatesReady(namespace, certificates(ctx))
-		var failed permanentError
+		pending, failed := certificateErrors(namespace, certificates(ctx))
 		switch {
-		case errors.As(certErr, &failed):
-			return permanentError{fmt.Errorf("TLS certificate for %s could not be issued, %s: %w", host, inspect, failed.error)}
-		case certErr != nil && time.Since(start) > certTimeout:
+		case pending != nil && time.Since(start) > certTimeout:
 			return permanentError{fmt.Errorf("TLS certificate for %s was not issued after %d minutes, %s: %w",
-				host, int(certTimeout.Minutes()), inspect, certErr)}
-		case certErr != nil:
+				host, int(certTimeout.Minutes()), inspect, pending)}
+		case pending != nil:
 			graceStart = time.Now()
 			fmt.Printf("The TLS certificate for %s is still being issued, waiting for it...\n", host)
-			return certErr
-		case time.Since(graceStart) > grace:
-			return permanentError{consoleErr}
-		default:
-			return consoleErr
+			return pending
 		}
+
+		// A failed certificate changes the error but not the timing: it may not be the one
+		// serving traffic, so the console still gets its full grace to answer.
+		err := consoleErr
+		if failed != nil {
+			err = fmt.Errorf("TLS certificate for %s could not be issued, %s: %w", host, inspect, failed)
+		}
+		if time.Since(graceStart) > grace {
+			return permanentError{err}
+		}
+		return err
 	}
 }
 
@@ -208,10 +213,9 @@ func certificateLister(client func() (dynamic.Interface, error), namespace, host
 	}
 }
 
-// certificatesReady returns nil once every certificate is ready, and a permanentError as soon
-// as one has failed issuance.
-func certificatesReady(namespace string, certs []kubernetes.Certificate) error {
-	var pending error
+// certificateErrors describes the first certificate still being issued and the first whose
+// issuance failed. Both are nil when every certificate is ready.
+func certificateErrors(namespace string, certs []kubernetes.Certificate) (pending, failed error) {
 	for _, cert := range certs {
 		if cert.Ready {
 			continue
@@ -226,14 +230,14 @@ func certificatesReady(namespace string, certs []kubernetes.Certificate) error {
 			err = fmt.Errorf("%w: %s", err, cert.Message)
 		}
 
-		if cert.Failed {
-			return permanentError{err}
-		}
-		if pending == nil {
+		switch {
+		case cert.Failed && failed == nil:
+			failed = err
+		case !cert.Failed && pending == nil:
 			pending = err
 		}
 	}
-	return pending
+	return pending, failed
 }
 
 // waitForConsole polls until the console deployment in plrl-console has at least
