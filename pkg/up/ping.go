@@ -2,27 +2,46 @@ package up
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/likexian/doh"
 	"github.com/likexian/doh/dns"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/pluralsh/plural-cli/pkg/kubernetes"
 	"github.com/pluralsh/plural-cli/pkg/utils"
 )
 
+const (
+	defaultRetryTimeout = 5 * time.Minute
+	certificateTimeout  = 30 * time.Minute
+	// attemptTimeout bounds a single request, so one hung call can't use up the whole wait
+	attemptTimeout = 30 * time.Second
+)
+
+// retryInterval is a variable so tests can shorten it.
+var retryInterval = 10 * time.Second
+
+// permanentError makes retrier give up at once instead of retrying until its timeout.
+type permanentError struct{ error }
+
+func (e permanentError) Unwrap() error { return e.error }
+
 func testDns(domain string) error {
 	ping := fmt.Sprintf("Querying %s...\n", domain)
-	return retrier(ping, "DNS fully resolved, testing if console is functional...\n", func() error {
-		return doTestDns(domain)
+	return retrier(ping, "DNS fully resolved, testing if console is functional...\n", defaultRetryTimeout, func(ctx context.Context) error {
+		return doTestDns(ctx, domain)
 	})
 }
 
-func doTestDns(domain string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func doTestDns(ctx context.Context, domain string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	callDns := func(t dns.Type) error {
@@ -59,16 +78,162 @@ func doTestDns(domain string) error {
 	return fmt.Errorf("could not resolve %s dns domain, you likely need to wait for this to propagate", domain)
 }
 
-func ping(url string) error {
-	ping := fmt.Sprintf("Pinging %s...\n", url)
-	return retrier(ping, "Found status code 200, console up!\n", func() error {
-		resp, err := http.Get(url)
-		if err == nil && resp.StatusCode == http.StatusOK {
+// pingConsole waits for the console at host to answer over HTTPS. Only the ping decides
+// success, so a Certificate that isn't the one serving traffic can never fail the run.
+//
+// cert-manager's Certificate is consulted only after a failed ping, to explain it. ACME issuance
+// can take far longer than the ping's usual allowance (~15 minutes has been seen), so while the
+// certificate is still being issued the wait is extended, and if issuance failed it ends early.
+func (c *Context) pingConsole(namespace, host string) error {
+	url := fmt.Sprintf("https://%s", host)
+	attempt := consoleAttempt(namespace, host, defaultRetryTimeout, certificateTimeout,
+		func(ctx context.Context) bool { return httpOK(ctx, url) },
+		certificateLister(c.clusterClient, namespace, host))
+
+	return retrier(fmt.Sprintf("Pinging %s...\n", url), "Found status code 200, console up!\n",
+		certificateTimeout+defaultRetryTimeout, attempt)
+}
+
+func httpOK(ctx context.Context, url string) bool {
+	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// consoleAttempt builds one retrier attempt. The console gets grace to answer, counted from the
+// last time its certificate was seen pending, as the ingress needs a moment to pick up a newly
+// issued one. A pending certificate extends the wait up to certTimeout.
+func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
+	ping func(context.Context) bool, certificates func(context.Context) []kubernetes.Certificate) func(context.Context) error {
+	start := time.Now()
+	graceStart := start
+	inspect := fmt.Sprintf("inspect it with `kubectl describe certificates -n %s`", namespace)
+	consoleErr := fmt.Errorf("console failed to become ready after %d minutes, you might want to inspect the resources in the %s namespace",
+		int(grace.Minutes()), namespace)
+
+	return func(ctx context.Context) error {
+		if ping(ctx) {
 			return nil
 		}
 
-		return fmt.Errorf("console failed to become ready after 5 minutes, you might want to inspect the resources in the plrl-console namespace")
-	})
+		certErr := certificatesReady(namespace, certificates(ctx))
+		var failed permanentError
+		switch {
+		case errors.As(certErr, &failed):
+			return permanentError{fmt.Errorf("TLS certificate for %s could not be issued, %s: %w", host, inspect, failed.error)}
+		case certErr != nil && time.Since(start) > certTimeout:
+			return permanentError{fmt.Errorf("TLS certificate for %s was not issued after %d minutes, %s: %w",
+				host, int(certTimeout.Minutes()), inspect, certErr)}
+		case certErr != nil:
+			graceStart = time.Now()
+			fmt.Printf("The TLS certificate for %s is still being issued, waiting for it...\n", host)
+			return certErr
+		case time.Since(graceStart) > grace:
+			return permanentError{consoleErr}
+		default:
+			return consoleErr
+		}
+	}
+}
+
+// clusterClient points the local kubeconfig at the cluster and returns a client for it.
+// Terraform talks to the cluster with its own credentials, so until this runs the current
+// kube context may be a different cluster.
+func (c *Context) clusterClient() (dynamic.Interface, error) {
+	if err := c.Provider.KubeConfig(); err != nil {
+		return nil, err
+	}
+
+	conf, err := kubernetes.KubeConfig()
+	if err != nil {
+		return nil, err
+	}
+
+	return dynamic.NewForConfig(conf)
+}
+
+// certificateLister returns a best-effort lookup of the Certificates covering host. It builds
+// the client on first use, so nothing touches the kubeconfig when the console answers straight
+// away. Any failure yields no certificates, leaving the decision to the ping.
+func certificateLister(client func() (dynamic.Interface, error), namespace, host string) func(context.Context) []kubernetes.Certificate {
+	var dyn dynamic.Interface
+	disabled, warned := false, false
+	warn := func(err error) {
+		if !warned {
+			utils.Warn("Could not check the TLS certificate for %s: %s\n", host, err)
+			warned = true
+		}
+	}
+
+	return func(ctx context.Context) []kubernetes.Certificate {
+		if disabled {
+			return nil
+		}
+
+		if dyn == nil {
+			var err error
+			if dyn, err = client(); err != nil {
+				warn(err)
+				disabled = true
+				return nil
+			}
+		}
+
+		ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		defer cancel()
+
+		certs, err := kubernetes.CertificatesForHost(ctx, dyn, namespace, host)
+		switch {
+		case err == nil:
+			return certs
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+			// cert-manager isn't installed, which is a supported setup and not worth a warning
+			disabled = true
+		default:
+			// likely transient, so keep trying on later attempts
+			warn(err)
+		}
+		return nil
+	}
+}
+
+// certificatesReady returns nil once every certificate is ready, and a permanentError as soon
+// as one has failed issuance.
+func certificatesReady(namespace string, certs []kubernetes.Certificate) error {
+	var pending error
+	for _, cert := range certs {
+		if cert.Ready {
+			continue
+		}
+
+		state := "is not ready"
+		if cert.Failed {
+			state = "failed to issue"
+		}
+		err := fmt.Errorf("certificate %s/%s %s", namespace, cert.Name, state)
+		if cert.Message != "" {
+			err = fmt.Errorf("%w: %s", err, cert.Message)
+		}
+
+		if cert.Failed {
+			return permanentError{err}
+		}
+		if pending == nil {
+			pending = err
+		}
+	}
+	return pending
 }
 
 // waitForConsole polls until the console deployment in plrl-console has at least
@@ -78,14 +243,15 @@ func waitForConsole() error {
 	return retrier(
 		"Waiting for console deployment to become ready...\n",
 		"Console deployment is ready!\n",
-		func() error {
+		defaultRetryTimeout,
+		func(ctx context.Context) error {
 			kube, err := kubernetes.Kubernetes()
 			if err != nil {
 				return err
 			}
 
 			deploy, err := kube.GetClient().AppsV1().Deployments("plrl-console").
-				Get(context.Background(), "console", metav1.GetOptions{})
+				Get(ctx, "console", metav1.GetOptions{})
 			if err != nil {
 				return err
 			}
@@ -100,30 +266,37 @@ func waitForConsole() error {
 	)
 }
 
-func retrier(retryMsg, successMsg string, f func() error) error {
-	done := make(chan bool)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	var resErr error
+// retrier calls f every retryInterval until it succeeds, returns a permanentError or timeout
+// passes, and returns the last error f gave. f gets a context that expires at the timeout, so a
+// hung call can't outlive it.
+func retrier(retryMsg, successMsg string, timeout time.Duration, f func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	go func() {
-		for {
-			fmt.Print(retryMsg)
-			err := f()
-			if err == nil {
-				utils.Success("%s", successMsg)
-				done <- true
-				return
-			}
-			resErr = err
-			time.Sleep(10 * time.Second)
+	var lastErr error
+	for {
+		fmt.Print(retryMsg)
+		err := f(ctx)
+		if err == nil {
+			utils.Success("%s", successMsg)
+			return nil
 		}
-	}()
 
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return resErr
+		var permanent permanentError
+		if errors.As(err, &permanent) {
+			return err
+		}
+
+		// an attempt cut short by the timeout fails with a context error, which says less
+		// than the attempt before it
+		if lastErr == nil || ctx.Err() == nil {
+			lastErr = err
+		}
+
+		select {
+		case <-ctx.Done():
+			return lastErr
+		case <-time.After(retryInterval):
+		}
 	}
 }

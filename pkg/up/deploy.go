@@ -119,12 +119,12 @@ func (c *Context) Deploy(commit func() error) error {
 	}
 
 	if !c.Cloud {
-		subdomain := c.Manifest.Network.Subdomain
-		if err := testDns(fmt.Sprintf("console.%s", subdomain)); err != nil {
+		host := fmt.Sprintf("console.%s", c.Manifest.Network.Subdomain)
+		if err := testDns(host); err != nil {
 			return err
 		}
 
-		if err := ping(fmt.Sprintf("https://console.%s", subdomain)); err != nil {
+		if err := c.pingConsole("plrl-console", host); err != nil {
 			return err
 		}
 	}
