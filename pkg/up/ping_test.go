@@ -3,11 +3,14 @@ package up
 import (
 	"context"
 	"errors"
-	"sync/atomic"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -151,16 +154,16 @@ func TestConsoleAttempt(t *testing.T) {
 	const inspect = "inspect it with `kubectl describe certificates -n plrl-console`"
 	pending := []kubernetes.Certificate{{Name: "console-tls", Message: "Issuing certificate as Secret does not exist"}}
 	failed := []kubernetes.Certificate{{Name: "console-tls", Failed: true, Message: "order rejected"}}
-	down := func(context.Context) bool { return false }
+	down := func(context.Context) int { return 0 }
 	certificates := func(certs []kubernetes.Certificate) func(context.Context) []kubernetes.Certificate {
 		return func(context.Context) []kubernetes.Certificate { return certs }
 	}
-	run := func(grace, certTimeout time.Duration, ping func(context.Context) bool, certs func(context.Context) []kubernetes.Certificate) error {
+	run := func(grace, certTimeout time.Duration, ping func(context.Context) int, certs func(context.Context) []kubernetes.Certificate) error {
 		return retrier("", "", 10*time.Second, consoleAttempt("plrl-console", "console.example.com", grace, certTimeout, ping, certs))
 	}
 
 	t.Run("a successful ping never looks at certificates", func(t *testing.T) {
-		err := run(time.Minute, time.Minute, func(context.Context) bool { return true }, func(context.Context) []kubernetes.Certificate {
+		err := run(time.Minute, time.Minute, func(context.Context) int { return http.StatusOK }, func(context.Context) []kubernetes.Certificate {
 			t.Fatal("certificates were looked up")
 			return nil
 		})
@@ -169,7 +172,13 @@ func TestConsoleAttempt(t *testing.T) {
 
 	t.Run("a successful ping wins over a pending certificate", func(t *testing.T) {
 		pings := 0
-		up := func(context.Context) bool { pings++; return pings > 1 }
+		up := func(context.Context) int {
+			pings++
+			if pings > 1 {
+				return http.StatusOK
+			}
+			return 0
+		}
 		// the first attempt fails the ping and sees a pending certificate, the second answers
 		assert.NoError(t, run(time.Minute, time.Minute, up, certificates(pending)))
 	})
@@ -184,22 +193,55 @@ func TestConsoleAttempt(t *testing.T) {
 	t.Run("a pending certificate extends the wait past the grace period", func(t *testing.T) {
 		start := time.Now()
 		pings := 0
-		up := func(context.Context) bool { pings++; return time.Since(start) > 100*time.Millisecond }
+		up := func(context.Context) int {
+			pings++
+			if time.Since(start) > 100*time.Millisecond {
+				return http.StatusOK
+			}
+			return 0
+		}
 		assert.NoError(t, run(10*time.Millisecond, time.Minute, up, certificates(pending)))
 		assert.Greater(t, pings, 1)
 	})
 
 	t.Run("the grace period restarts once the certificate is issued", func(t *testing.T) {
-		start := time.Now()
-		certs := func(context.Context) []kubernetes.Certificate {
-			if time.Since(start) < 100*time.Millisecond {
-				return pending
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			certs := func(context.Context) []kubernetes.Certificate {
+				if time.Since(start) < 100*time.Millisecond {
+					return pending
+				}
+				return []kubernetes.Certificate{{Name: "console-tls", Ready: true}}
 			}
-			return []kubernetes.Certificate{{Name: "console-tls", Ready: true}}
-		}
-		// issued at 100ms, console up at 150ms: inside the 200ms grace only if it restarted
-		up := func(context.Context) bool { return time.Since(start) > 150*time.Millisecond }
-		assert.NoError(t, run(200*time.Millisecond, time.Minute, up, certs))
+			// There are failed probes after the original 200ms deadline. The Console
+			// becomes ready before the new deadline, 200ms after issuance at 100ms.
+			up := func(context.Context) int {
+				if time.Since(start) >= 250*time.Millisecond {
+					return http.StatusOK
+				}
+				return 0
+			}
+			require.NoError(t, run(200*time.Millisecond, time.Minute, up, certs))
+		})
+	})
+
+	t.Run("verified HTTPS 503 uses the application grace period", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer server.Close()
+		status := httpStatus(t.Context(), server.Client(), server.URL)
+		require.Equal(t, http.StatusServiceUnavailable, status)
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			err := run(50*time.Millisecond, time.Minute, func(context.Context) int { return status }, func(context.Context) []kubernetes.Certificate {
+				t.Error("looked up an unrelated certificate despite a verified HTTPS response")
+				return pending
+			})
+			require.ErrorContains(t, err, "HTTP 503")
+			assert.Equal(t, 50*time.Millisecond, time.Since(start))
+		})
 	})
 
 	t.Run("a certificate pending for too long is named", func(t *testing.T) {
@@ -211,7 +253,7 @@ func TestConsoleAttempt(t *testing.T) {
 	t.Run("a failed certificate keeps the full grace period and is named", func(t *testing.T) {
 		start := time.Now()
 		pings := 0
-		err := run(50*time.Millisecond, time.Minute, func(context.Context) bool { pings++; return false }, certificates(failed))
+		err := run(50*time.Millisecond, time.Minute, func(context.Context) int { pings++; return 0 }, certificates(failed))
 		assert.EqualError(t, err, "TLS certificate for console.example.com could not be issued, "+inspect+
 			": certificate plrl-console/console-tls failed to issue: order rejected")
 		assert.Greater(t, pings, 1)
@@ -220,21 +262,32 @@ func TestConsoleAttempt(t *testing.T) {
 
 	t.Run("a successful ping wins over a failed certificate", func(t *testing.T) {
 		pings := 0
-		up := func(context.Context) bool { pings++; return pings > 3 }
+		up := func(context.Context) int {
+			pings++
+			if pings > 3 {
+				return http.StatusOK
+			}
+			return 0
+		}
 		assert.NoError(t, run(time.Minute, time.Minute, up, certificates(failed)))
 	})
 
 	t.Run("a pending certificate still extends the wait beside a failed one", func(t *testing.T) {
 		start := time.Now()
-		up := func(context.Context) bool { return time.Since(start) > 100*time.Millisecond }
+		up := func(context.Context) int {
+			if time.Since(start) > 100*time.Millisecond {
+				return http.StatusOK
+			}
+			return 0
+		}
 		assert.NoError(t, run(10*time.Millisecond, time.Minute, up, certificates(append(failed, pending...))))
 	})
 }
 
 func TestCertificateLister(t *testing.T) {
 	pending := consoleCertificate(condition("Ready", "False", "DoesNotExist", "Issuing certificate as Secret does not exist"))
-	client := func(dyn dynamic.Interface, calls *int) func() (dynamic.Interface, error) {
-		return func() (dynamic.Interface, error) { *calls++; return dyn, nil }
+	client := func(dyn dynamic.Interface, calls *int) func(context.Context) (dynamic.Interface, error) {
+		return func(context.Context) (dynamic.Interface, error) { *calls++; return dyn, nil }
 	}
 
 	t.Run("builds the client once, on first use", func(t *testing.T) {
@@ -248,33 +301,41 @@ func TestCertificateLister(t *testing.T) {
 		assert.Equal(t, 1, calls)
 	})
 
-	t.Run("gives up for good when the client can't be built", func(t *testing.T) {
-		calls := 0
-		lister := certificateLister(func() (dynamic.Interface, error) { calls++; return nil, errors.New("no kubeconfig") },
-			"plrl-console", "console.example.com")
-		assert.Empty(t, lister(context.Background()))
-		assert.Empty(t, lister(context.Background()))
-		assert.Equal(t, 1, calls)
+	t.Run("retries a transient setup error with backoff", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			lister := certificateLister(func(context.Context) (dynamic.Interface, error) {
+				calls++
+				if calls == 1 {
+					return nil, errors.New("cluster lookup throttled")
+				}
+				return fakeDynamic(pending), nil
+			}, "plrl-console", "console.example.com")
+			require.Empty(t, lister(t.Context()))
+			require.Empty(t, lister(t.Context()))
+			require.Equal(t, 1, calls)
+			time.Sleep(retryInterval)
+			require.Len(t, lister(t.Context()), 1)
+			require.Equal(t, 2, calls)
+		})
 	})
 
-	t.Run("gives up for good when client setup hangs", func(t *testing.T) {
-		// atomic, as the abandoned setup runs in its own goroutine
-		var calls atomic.Int32
-		release := make(chan struct{})
-		t.Cleanup(func() { close(release) })
-		lister := certificateLister(func() (dynamic.Interface, error) {
-			calls.Add(1)
-			<-release
+	t.Run("refreshes expired cluster credentials", func(t *testing.T) {
+		expired := fakeDynamic()
+		expired.PrependReactor("list", "certificates", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewUnauthorized("expired")
+		})
+		calls := 0
+		lister := certificateLister(func(context.Context) (dynamic.Interface, error) {
+			calls++
+			if calls == 1 {
+				return expired, nil
+			}
 			return fakeDynamic(pending), nil
 		}, "plrl-console", "console.example.com")
-
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		assert.Empty(t, lister(ctx))
-		assert.Less(t, time.Since(start), 5*time.Second)
-		assert.Empty(t, lister(context.Background()))
-		assert.Equal(t, int32(1), calls.Load())
+		require.Empty(t, lister(t.Context()))
+		require.Len(t, lister(t.Context()), 1)
+		require.Equal(t, 2, calls)
 	})
 
 	t.Run("gives up for good when cert-manager isn't installed", func(t *testing.T) {
@@ -300,5 +361,33 @@ func TestCertificateLister(t *testing.T) {
 		lister := certificateLister(client(dyn, &calls), "plrl-console", "console.example.com")
 		assert.Empty(t, lister(context.Background()))
 		assert.Len(t, lister(context.Background()), 1)
+	})
+}
+
+func TestSlowCertificateLookupDoesNotBlockHTTPS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		lookupDone := make(chan error, 1)
+		list := pollCertificates(func(ctx context.Context) []kubernetes.Certificate {
+			calls++
+			<-ctx.Done()
+			lookupDone <- ctx.Err()
+			return nil
+		})
+		pings := 0
+		ping := func(context.Context) int {
+			pings++
+			if pings == 3 {
+				return http.StatusOK
+			}
+			return 0
+		}
+		start := time.Now()
+		err := retrier("", "", certificateTimeout, consoleAttempt("plrl-console", "console.example.com",
+			defaultRetryTimeout, certificateTimeout, ping, list))
+		require.NoError(t, err)
+		require.Equal(t, 2*retryInterval, time.Since(start))
+		require.ErrorIs(t, <-lookupDone, context.Canceled)
+		require.Equal(t, 1, calls)
 	})
 }

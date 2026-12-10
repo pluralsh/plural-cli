@@ -23,8 +23,6 @@ const (
 	certificateTimeout  = 30 * time.Minute
 	// attemptTimeout bounds a single request, so one hung call can't use up the whole wait
 	attemptTimeout = 30 * time.Second
-	// clientSetupTimeout bounds pointing the kubeconfig at the cluster, which normally takes seconds
-	clientSetupTimeout = time.Minute
 )
 
 // retryInterval is a variable so tests can shorten it.
@@ -80,162 +78,141 @@ func doTestDns(ctx context.Context, domain string) error {
 	return fmt.Errorf("could not resolve %s dns domain, you likely need to wait for this to propagate", domain)
 }
 
-// pingConsole waits for the console at host to answer over HTTPS. Only the ping decides
-// success, so a Certificate that isn't the one serving traffic can never fail the run.
-//
-// cert-manager's Certificate is consulted only after a failed ping, to explain it. ACME issuance
-// can take far longer than the ping's usual allowance (~15 minutes has been seen), so while the
-// certificate is still being issued the wait is extended. A failed issuance doesn't change the
-// timing, only the error, so this never fails sooner than the plain ping would.
+// pingConsole uses certificate state to extend the wait while the ingress cannot answer over HTTPS.
 func (c *Context) pingConsole(namespace, host string) error {
-	url := fmt.Sprintf("https://%s", host)
+	url := "https://" + host
+	lookup := certificateLister(c.clusterClient, namespace, host)
 	attempt := consoleAttempt(namespace, host, defaultRetryTimeout, certificateTimeout,
-		func(ctx context.Context) bool { return httpOK(ctx, url) },
-		certificateLister(c.clusterClient, namespace, host))
+		func(ctx context.Context) int { return httpStatus(ctx, http.DefaultClient, url) }, pollCertificates(lookup))
 
 	return retrier(fmt.Sprintf("Pinging %s...\n", url), "Found status code 200, console up!\n",
 		certificateTimeout+defaultRetryTimeout, attempt)
 }
 
-func httpOK(ctx context.Context, url string) bool {
+// httpStatus returns zero when no HTTP response was received.
+func httpStatus(ctx context.Context, client *http.Client, url string) int {
 	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return false
+		return 0
 	}
-
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return 0
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return resp.StatusCode
 }
 
-// consoleAttempt builds one retrier attempt. The console gets grace to answer, counted from the
-// last time its certificate was seen pending, as the ingress needs a moment to pick up a newly
-// issued one. A pending certificate extends the wait up to certTimeout.
 func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
-	ping func(context.Context) bool, certificates func(context.Context) []kubernetes.Certificate) func(context.Context) error {
+	ping func(context.Context) int, certificates func(context.Context) []kubernetes.Certificate) func(context.Context) error {
 	start := time.Now()
 	graceStart := start
+	wasPending := false
 	inspect := fmt.Sprintf("inspect it with `kubectl describe certificates -n %s`", namespace)
 	consoleErr := fmt.Errorf("console failed to become ready after %d minutes, you might want to inspect the resources in the %s namespace",
 		int(grace.Minutes()), namespace)
 
 	return func(ctx context.Context) error {
-		if ping(ctx) {
+		status := ping(ctx)
+		if status == http.StatusOK {
 			return nil
 		}
 
-		pending, failed := certificateErrors(namespace, certificates(ctx))
-		switch {
-		case pending != nil && time.Since(start) > certTimeout:
-			return permanentError{fmt.Errorf("TLS certificate for %s was not issued after %d minutes, %s: %w",
-				host, int(certTimeout.Minutes()), inspect, pending)}
-		case pending != nil:
-			graceStart = time.Now()
-			fmt.Printf("The TLS certificate for %s is still being issued, waiting for it...\n", host)
-			return pending
+		err := consoleErr
+		if status == 0 {
+			pending, failed := certificateErrors(namespace, certificates(ctx))
+			if pending != nil {
+				if time.Since(start) >= certTimeout {
+					return permanentError{fmt.Errorf("TLS certificate for %s was not issued after %d minutes, %s: %w",
+						host, int(certTimeout.Minutes()), inspect, pending)}
+				}
+				wasPending = true
+				fmt.Printf("The TLS certificate for %s is still being issued, waiting for it...\n", host)
+				return pending
+			}
+			if failed != nil {
+				err = fmt.Errorf("TLS certificate for %s could not be issued, %s: %w", host, inspect, failed)
+			}
+		} else {
+			err = fmt.Errorf("%w (HTTP %d)", consoleErr, status)
 		}
 
-		// A failed certificate changes the error but not the timing: it may not be the one
-		// serving traffic, so the console still gets its full grace to answer.
-		err := consoleErr
-		if failed != nil {
-			err = fmt.Errorf("TLS certificate for %s could not be issued, %s: %w", host, inspect, failed)
+		if wasPending {
+			// Give the ingress a full grace period once issuance stops blocking it.
+			graceStart = time.Now()
+			wasPending = false
 		}
-		if time.Since(graceStart) > grace {
+		if time.Since(graceStart) >= grace {
 			return permanentError{err}
 		}
 		return err
 	}
 }
 
-// clusterClient points the local kubeconfig at the cluster and returns a client for it.
-// Terraform talks to the cluster with its own credentials, so until this runs the current
-// kube context may be a different cluster.
-func (c *Context) clusterClient() (dynamic.Interface, error) {
-	if err := c.Provider.KubeConfig(); err != nil {
-		return nil, err
-	}
-
-	conf, err := kubernetes.KubeConfig()
-	if err != nil {
-		return nil, err
-	}
-
-	return dynamic.NewForConfig(conf)
-}
-
-// boundedClient gives client setup a deadline. Providers shell out to their cloud CLI to write
-// the kubeconfig, with no way to cancel it, and the retrier can't check its own deadline while
-// an attempt is blocked. On timeout the setup is abandoned in the background.
-func boundedClient(ctx context.Context, client func() (dynamic.Interface, error)) (dynamic.Interface, error) {
-	ctx, cancel := context.WithTimeout(ctx, clientSetupTimeout)
-	defer cancel()
-
-	type result struct {
-		dyn dynamic.Interface
-		err error
-	}
-	// buffered so the abandoned setup can still finish and exit
-	done := make(chan result, 1)
-	go func() {
-		dyn, err := client()
-		done <- result{dyn, err}
-	}()
-
-	select {
-	case res := <-done:
-		return res.dyn, res.err
-	case <-ctx.Done():
-		return nil, fmt.Errorf("setting up cluster access took too long: %w", ctx.Err())
+// pollCertificates allows one lookup at a time. HTTPS continues to be polled even while
+// a cloud credential helper or the Kubernetes API is slow. The retrier cancels ctx on exit.
+func pollCertificates(lookup func(context.Context) []kubernetes.Certificate) func(context.Context) []kubernetes.Certificate {
+	var inFlight chan []kubernetes.Certificate
+	var last []kubernetes.Certificate
+	return func(ctx context.Context) []kubernetes.Certificate {
+		if inFlight != nil {
+			select {
+			case last = <-inFlight:
+			default:
+				return last
+			}
+		}
+		inFlight = make(chan []kubernetes.Certificate, 1)
+		go func(result chan<- []kubernetes.Certificate) {
+			ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+			defer cancel()
+			result <- lookup(ctx)
+		}(inFlight)
+		return last
 	}
 }
 
-// certificateLister returns a best-effort lookup of the Certificates covering host. It builds
-// the client on first use, so nothing touches the kubeconfig when the console answers straight
-// away. Any failure yields no certificates, leaving the decision to the ping.
-func certificateLister(client func() (dynamic.Interface, error), namespace, host string) func(context.Context) []kubernetes.Certificate {
+func certificateLister(client func(context.Context) (dynamic.Interface, error), namespace, host string) func(context.Context) []kubernetes.Certificate {
 	var dyn dynamic.Interface
 	disabled, warned := false, false
-	warn := func(err error) {
-		if !warned {
-			utils.Warn("Could not check the TLS certificate for %s: %s\n", host, err)
-			warned = true
-		}
-	}
-
+	var nextSetup time.Time
+	delay := retryInterval
 	return func(ctx context.Context) []kubernetes.Certificate {
 		if disabled {
 			return nil
 		}
-
+		var err error
 		if dyn == nil {
-			var err error
-			if dyn, err = boundedClient(ctx, client); err != nil {
-				warn(err)
-				disabled = true
+			if time.Now().Before(nextSetup) {
 				return nil
 			}
+			dyn, err = client(ctx)
+			if err != nil {
+				nextSetup = time.Now().Add(delay)
+				delay = min(2*delay, time.Minute)
+			} else {
+				delay = retryInterval
+			}
 		}
-
-		ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
-		defer cancel()
-
-		certs, err := kubernetes.CertificatesForHost(ctx, dyn, namespace, host)
-		switch {
-		case err == nil:
-			return certs
-		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
-			// cert-manager isn't installed, which is a supported setup and not worth a warning
-			disabled = true
-		default:
-			// likely transient, so keep trying on later attempts
-			warn(err)
+		if err == nil {
+			var certs []kubernetes.Certificate
+			certs, err = kubernetes.CertificatesForHost(ctx, dyn, namespace, host)
+			switch {
+			case err == nil:
+				return certs
+			case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+				disabled = true
+				return nil
+			case apierrors.IsUnauthorized(err):
+				// The provider token may have expired while waiting for issuance.
+				dyn = nil
+			}
+		}
+		if !warned && !errors.Is(err, context.Canceled) {
+			utils.Warn("Could not check the TLS certificate for %s: %s\n", host, err)
+			warned = true
 		}
 		return nil
 	}
