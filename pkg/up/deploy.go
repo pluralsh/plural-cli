@@ -119,12 +119,12 @@ func (c *Context) Deploy(commit func() error) error {
 	}
 
 	if !c.Cloud {
-		host := fmt.Sprintf("console.%s", c.Manifest.Network.Subdomain)
-		if err := testDns(host); err != nil {
+		subdomain := c.Manifest.Network.Subdomain
+		if err := testDns(fmt.Sprintf("console.%s", subdomain)); err != nil {
 			return err
 		}
 
-		if err := c.pingConsole("plrl-console", host); err != nil {
+		if err := ping(fmt.Sprintf("https://console.%s", subdomain)); err != nil {
 			return err
 		}
 	}
@@ -262,7 +262,7 @@ func (c *Context) deployBYOK(commit func() error) error {
 	}
 
 	subdomain := c.Manifest.Network.Subdomain
-	if err := waitForConsole(defaultRetryTimeout); err != nil {
+	if err := waitForConsole(); err != nil {
 		return err
 	}
 
