@@ -23,6 +23,8 @@ const (
 	certificateTimeout  = 30 * time.Minute
 	// attemptTimeout bounds a single request, so one hung call can't use up the whole wait
 	attemptTimeout = 30 * time.Second
+	// clientSetupTimeout bounds pointing the kubeconfig at the cluster, which normally takes seconds
+	clientSetupTimeout = time.Minute
 )
 
 // retryInterval is a variable so tests can shorten it.
@@ -168,6 +170,32 @@ func (c *Context) clusterClient() (dynamic.Interface, error) {
 	return dynamic.NewForConfig(conf)
 }
 
+// boundedClient gives client setup a deadline. Providers shell out to their cloud CLI to write
+// the kubeconfig, with no way to cancel it, and the retrier can't check its own deadline while
+// an attempt is blocked. On timeout the setup is abandoned in the background.
+func boundedClient(ctx context.Context, client func() (dynamic.Interface, error)) (dynamic.Interface, error) {
+	ctx, cancel := context.WithTimeout(ctx, clientSetupTimeout)
+	defer cancel()
+
+	type result struct {
+		dyn dynamic.Interface
+		err error
+	}
+	// buffered so the abandoned setup can still finish and exit
+	done := make(chan result, 1)
+	go func() {
+		dyn, err := client()
+		done <- result{dyn, err}
+	}()
+
+	select {
+	case res := <-done:
+		return res.dyn, res.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("setting up cluster access took too long: %w", ctx.Err())
+	}
+}
+
 // certificateLister returns a best-effort lookup of the Certificates covering host. It builds
 // the client on first use, so nothing touches the kubeconfig when the console answers straight
 // away. Any failure yields no certificates, leaving the decision to the ping.
@@ -188,7 +216,7 @@ func certificateLister(client func() (dynamic.Interface, error), namespace, host
 
 		if dyn == nil {
 			var err error
-			if dyn, err = client(); err != nil {
+			if dyn, err = boundedClient(ctx, client); err != nil {
 				warn(err)
 				disabled = true
 				return nil

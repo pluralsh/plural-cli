@@ -3,6 +3,7 @@ package up
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,6 +255,26 @@ func TestCertificateLister(t *testing.T) {
 		assert.Empty(t, lister(context.Background()))
 		assert.Empty(t, lister(context.Background()))
 		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("gives up for good when client setup hangs", func(t *testing.T) {
+		// atomic, as the abandoned setup runs in its own goroutine
+		var calls atomic.Int32
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		lister := certificateLister(func() (dynamic.Interface, error) {
+			calls.Add(1)
+			<-release
+			return fakeDynamic(pending), nil
+		}, "plrl-console", "console.example.com")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		assert.Empty(t, lister(ctx))
+		assert.Less(t, time.Since(start), 5*time.Second)
+		assert.Empty(t, lister(context.Background()))
+		assert.Equal(t, int32(1), calls.Load())
 	})
 
 	t.Run("gives up for good when cert-manager isn't installed", func(t *testing.T) {
