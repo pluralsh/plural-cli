@@ -106,9 +106,9 @@ func httpStatus(ctx context.Context, client *http.Client, url string) int {
 }
 
 func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
-	ping func(context.Context) int, certificates func(context.Context) []kubernetes.Certificate) func(context.Context) error {
-	start := time.Now()
-	graceStart := start
+	ping func(context.Context) int, certificates func(context.Context) certificateObservation) func(context.Context) error {
+	graceStart := time.Now()
+	cutoff := graceStart.Add(certTimeout)
 	wasPending := false
 	inspect := fmt.Sprintf("inspect it with `kubectl describe certificates -n %s`", namespace)
 	consoleErr := fmt.Errorf("console failed to become ready after %d minutes, you might want to inspect the resources in the %s namespace",
@@ -122,9 +122,11 @@ func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
 
 		err := consoleErr
 		if status == 0 {
-			pending, failed := certificateErrors(namespace, certificates(ctx))
+			observation := certificates(ctx)
+			pending, failed := certificateErrors(namespace, observation.certs)
 			if pending != nil {
-				if time.Since(start) >= certTimeout {
+				// A lookup started before the cutoff can miss issuance even if it returns later.
+				if !observation.startedAt.Before(cutoff) {
 					return permanentError{fmt.Errorf("TLS certificate for %s was not issued after %d minutes, %s: %w",
 						host, int(certTimeout.Minutes()), inspect, pending)}
 				}
@@ -151,12 +153,17 @@ func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
 	}
 }
 
+type certificateObservation struct {
+	startedAt time.Time
+	certs     []kubernetes.Certificate
+}
+
 // pollCertificates allows one lookup at a time. HTTPS continues to be polled even while
 // a cloud credential helper or the Kubernetes API is slow. The retrier cancels ctx on exit.
-func pollCertificates(lookup func(context.Context) []kubernetes.Certificate) func(context.Context) []kubernetes.Certificate {
-	var inFlight chan []kubernetes.Certificate
-	var last []kubernetes.Certificate
-	return func(ctx context.Context) []kubernetes.Certificate {
+func pollCertificates(lookup func(context.Context) []kubernetes.Certificate) func(context.Context) certificateObservation {
+	var inFlight chan certificateObservation
+	var last certificateObservation
+	return func(ctx context.Context) certificateObservation {
 		if inFlight != nil {
 			select {
 			case last = <-inFlight:
@@ -164,11 +171,12 @@ func pollCertificates(lookup func(context.Context) []kubernetes.Certificate) fun
 				return last
 			}
 		}
-		inFlight = make(chan []kubernetes.Certificate, 1)
-		go func(result chan<- []kubernetes.Certificate) {
+		inFlight = make(chan certificateObservation, 1)
+		go func(result chan<- certificateObservation) {
 			ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 			defer cancel()
-			result <- lookup(ctx)
+			startedAt := time.Now()
+			result <- certificateObservation{startedAt: startedAt, certs: lookup(ctx)}
 		}(inFlight)
 		return last
 	}
@@ -259,36 +267,44 @@ func certificateErrors(namespace string, certs []kubernetes.Certificate) (pendin
 // waitForConsole polls until the console deployment in plrl-console has at least
 // one ready replica. This works on local/BYOK clusters where TLS or public DNS
 // is not available.
-func waitForConsole() error {
+func waitForConsole(timeout time.Duration) error {
 	return retrier(
 		"Waiting for console deployment to become ready...\n",
 		"Console deployment is ready!\n",
-		defaultRetryTimeout,
+		timeout,
 		func(ctx context.Context) error {
-			kube, err := kubernetes.Kubernetes()
-			if err != nil {
+			// client-go exec credential helpers can stay blocked after the request deadline.
+			result := make(chan error, 1)
+			go func() { result <- consoleDeploymentReady(ctx) }()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case err := <-result:
 				return err
 			}
-
-			deploy, err := kube.GetClient().AppsV1().Deployments("plrl-console").
-				Get(ctx, "console", metav1.GetOptions{})
-			if err != nil {
-				return err
-			}
-
-			if deploy.Status.ReadyReplicas > 0 {
-				return nil
-			}
-
-			return fmt.Errorf("console deployment not ready yet (%d/%d replicas ready)",
-				deploy.Status.ReadyReplicas, deploy.Status.Replicas)
 		},
 	)
 }
 
+func consoleDeploymentReady(ctx context.Context) error {
+	kube, err := kubernetes.Kubernetes()
+	if err != nil {
+		return err
+	}
+	deploy, err := kube.GetClient().AppsV1().Deployments("plrl-console").
+		Get(ctx, "console", metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if deploy.Status.ReadyReplicas > 0 {
+		return nil
+	}
+	return fmt.Errorf("console deployment not ready yet (%d/%d replicas ready)",
+		deploy.Status.ReadyReplicas, deploy.Status.Replicas)
+}
+
 // retrier calls f every retryInterval until it succeeds, returns a permanentError or timeout
-// passes, and returns the last error f gave. f gets a context that expires at the timeout, so a
-// hung call can't outlive it.
+// passes, and returns the last error f gave. f must honor the context deadline.
 func retrier(retryMsg, successMsg string, timeout time.Duration, f func(ctx context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

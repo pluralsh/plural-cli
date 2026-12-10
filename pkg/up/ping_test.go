@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -160,7 +162,10 @@ func TestConsoleAttempt(t *testing.T) {
 		return func(context.Context) []kubernetes.Certificate { return certs }
 	}
 	run := func(grace, certTimeout time.Duration, ping func(context.Context) int, certs func(context.Context) []kubernetes.Certificate) error {
-		return retrier("", "", 10*time.Second, consoleAttempt("plrl-console", "console.example.com", grace, certTimeout, ping, certs))
+		observe := func(ctx context.Context) certificateObservation {
+			return certificateObservation{startedAt: time.Now(), certs: certs(ctx)}
+		}
+		return retrier("", "", 10*time.Second, consoleAttempt("plrl-console", "console.example.com", grace, certTimeout, ping, observe))
 	}
 
 	t.Run("a successful ping never looks at certificates", func(t *testing.T) {
@@ -421,4 +426,110 @@ func TestSlowCertificateLookupDoesNotBlockHTTPS(t *testing.T) {
 		require.ErrorIs(t, <-lookupDone, context.Canceled)
 		require.Equal(t, 1, calls)
 	})
+}
+
+func TestBYOKDeadlineDuringAuthentication(t *testing.T) {
+	// client-go starts this test binary as the credential helper. Keep it blocked
+	// until the parent has verified that the deployment wait returned independently.
+	const helperURL = "PLURAL_TEST_BYOK_HELPER_URL"
+	if url := os.Getenv(helperURL); url != "" {
+		client := &http.Client{Timeout: 10 * time.Second}
+		if resp, err := client.Get(url); err == nil {
+			_ = resp.Body.Close()
+		}
+		os.Exit(1)
+	}
+
+	started, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	config := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: test
+contexts:
+- name: test
+  context: {cluster: test, user: test}
+clusters:
+- name: test
+  cluster: {server: "https://127.0.0.1:1"}
+users:
+- name: test
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1
+      command: %q
+      args: ["-test.run=^TestBYOKDeadlineDuringAuthentication$"]
+      env: [{name: %q, value: %q}]
+      interactiveMode: Never
+`, executable, helperURL, server.URL)
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
+	t.Setenv("KUBECONFIG", path)
+
+	done := make(chan error, 1)
+	go func() { done <- waitForConsole(time.Second) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client-go did not start the credential helper")
+	}
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the BYOK wait is still blocked on the credential helper")
+	}
+}
+
+func TestCertificateCutoffRequiresFreshLookup(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		issued bool
+	}{
+		{"issued just before cutoff", true},
+		{"still pending after cutoff", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				lookup := pollCertificates(func(ctx context.Context) []kubernetes.Certificate {
+					since := time.Since(start)
+					ready := tt.issued && since >= certificateTimeout-5*time.Second
+					// The API has already sampled the certificate, but delivers this
+					// pre-cutoff response five seconds after the cutoff.
+					if since == certificateTimeout-retryInterval {
+						select {
+						case <-time.After(retryInterval + 5*time.Second):
+						case <-ctx.Done():
+							return nil
+						}
+					}
+					return []kubernetes.Certificate{{Name: "console-tls", Ready: ready}}
+				})
+				ping := func(context.Context) int {
+					if tt.issued && time.Since(start) >= certificateTimeout+3*retryInterval {
+						return http.StatusOK
+					}
+					return 0
+				}
+				err := retrier("", "", certificateTimeout+defaultRetryTimeout,
+					consoleAttempt("plrl-console", "console.example.com", defaultRetryTimeout, certificateTimeout, ping, lookup))
+				if tt.issued {
+					require.NoError(t, err)
+					return
+				}
+				var terminal permanentError
+				require.ErrorAs(t, err, &terminal)
+				require.ErrorContains(t, err, "certificate plrl-console/console-tls is not ready")
+				// The first post-cutoff lookup starts at 30m10s and is consumed at 30m20s.
+				require.Equal(t, certificateTimeout+2*retryInterval, time.Since(start))
+			})
+		})
+	}
 }

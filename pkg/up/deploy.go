@@ -262,7 +262,7 @@ func (c *Context) deployBYOK(commit func() error) error {
 	}
 
 	subdomain := c.Manifest.Network.Subdomain
-	if err := waitForConsole(); err != nil {
+	if err := waitForConsole(defaultRetryTimeout); err != nil {
 		return err
 	}
 
