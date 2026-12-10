@@ -162,8 +162,8 @@ func TestConsoleAttempt(t *testing.T) {
 		return func(context.Context) []kubernetes.Certificate { return certs }
 	}
 	run := func(grace, certTimeout time.Duration, ping func(context.Context) int, certs func(context.Context) []kubernetes.Certificate) error {
-		observe := func(ctx context.Context) certificateObservation {
-			return certificateObservation{startedAt: time.Now(), certs: certs(ctx)}
+		observe := func(ctx context.Context, _ bool) (certificateObservation, bool) {
+			return certificateObservation{startedAt: time.Now(), certs: certs(ctx)}, false
 		}
 		return retrier("", "", 10*time.Second, consoleAttempt("plrl-console", "console.example.com", grace, certTimeout, ping, observe))
 	}
@@ -426,6 +426,57 @@ func TestSlowCertificateLookupDoesNotBlockHTTPS(t *testing.T) {
 		require.ErrorIs(t, <-lookupDone, context.Canceled)
 		require.Equal(t, 1, calls)
 	})
+}
+
+func TestCertificateLookupAtGraceDeadline(t *testing.T) {
+	const grace = defaultRetryTimeout
+	pending := []kubernetes.Certificate{{Name: "console-tls"}}
+	for _, tt := range []struct {
+		name        string
+		delay       time.Duration
+		certs       []kubernetes.Certificate
+		httpsReady  time.Duration
+		wantElapsed time.Duration
+	}{
+		{"pending result extends the wait", 15 * time.Second, pending, grace + time.Minute, grace + time.Minute},
+		{"empty result ends the wait", 15 * time.Second, nil, 0, grace + retryInterval},
+		{"stalled lookup keeps its original deadline", time.Hour, nil, 0, grace - retryInterval + attemptTimeout},
+		{"HTTPS succeeds while lookup is stalled", time.Hour, nil, grace + retryInterval, grace + retryInterval},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				release := make(chan struct{})
+				defer close(release)
+				list := pollCertificates(func(context.Context) []kubernetes.Certificate {
+					if time.Since(start) < grace-retryInterval {
+						return nil
+					}
+					// The lookup at 4m50s can outlive its context if a credential helper stalls.
+					select {
+					case <-time.After(tt.delay):
+						return tt.certs
+					case <-release:
+						return nil
+					}
+				})
+				ping := func(context.Context) int {
+					if tt.httpsReady > 0 && time.Since(start) >= tt.httpsReady {
+						return http.StatusOK
+					}
+					return 0
+				}
+				err := retrier("", "", grace+certificateTimeout,
+					consoleAttempt("plrl-console", "console.example.com", grace, certificateTimeout, ping, list))
+				if tt.httpsReady > 0 {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, "console failed to become ready after 5 minutes")
+				}
+				require.Equal(t, tt.wantElapsed, time.Since(start))
+			})
+		})
+	}
 }
 
 func TestBYOKDeadlineDuringAuthentication(t *testing.T) {

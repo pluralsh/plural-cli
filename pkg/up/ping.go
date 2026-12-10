@@ -106,7 +106,7 @@ func httpStatus(ctx context.Context, client *http.Client, url string) int {
 }
 
 func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
-	ping func(context.Context) int, certificates func(context.Context) certificateObservation) func(context.Context) error {
+	ping func(context.Context) int, certificates certificatePoll) func(context.Context) error {
 	graceStart := time.Now()
 	cutoff := graceStart.Add(certTimeout)
 	wasPending := false
@@ -121,8 +121,12 @@ func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
 		}
 
 		err := consoleErr
+		graceExpired := time.Since(graceStart) >= grace
+		var waitingForLookup bool
 		if status == 0 {
-			observation := certificates(ctx)
+			// At the fallback deadline, only collect a lookup already in progress.
+			var observation certificateObservation
+			observation, waitingForLookup = certificates(ctx, !graceExpired || wasPending)
 			pending, failed := certificateErrors(namespace, observation.certs)
 			if pending != nil {
 				// A lookup started before the cutoff can miss issuance even if it returns later.
@@ -145,8 +149,7 @@ func consoleAttempt(namespace, host string, grace, certTimeout time.Duration,
 			// Give the ingress a full grace period once issuance stops blocking it.
 			graceStart = time.Now()
 			wasPending = false
-		}
-		if time.Since(graceStart) >= grace {
+		} else if graceExpired && !waitingForLookup {
 			return permanentError{err}
 		}
 		return err
@@ -158,27 +161,36 @@ type certificateObservation struct {
 	certs     []kubernetes.Certificate
 }
 
+type certificatePoll func(ctx context.Context, startLookup bool) (last certificateObservation, waiting bool)
+
 // pollCertificates allows one lookup at a time. HTTPS continues to be polled even while
 // a cloud credential helper or the Kubernetes API is slow. The retrier cancels ctx on exit.
-func pollCertificates(lookup func(context.Context) []kubernetes.Certificate) func(context.Context) certificateObservation {
+func pollCertificates(lookup func(context.Context) []kubernetes.Certificate) certificatePoll {
 	var inFlight chan certificateObservation
 	var last certificateObservation
-	return func(ctx context.Context) certificateObservation {
+	var deadline time.Time
+	return func(ctx context.Context, startLookup bool) (certificateObservation, bool) {
 		if inFlight != nil {
 			select {
 			case last = <-inFlight:
+				inFlight = nil
 			default:
-				return last
+				// A credential helper can ignore cancellation and outlive its request.
+				return last, time.Now().Before(deadline)
 			}
 		}
+		if !startLookup {
+			return last, false
+		}
+		lookupCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		deadline, _ = lookupCtx.Deadline()
 		inFlight = make(chan certificateObservation, 1)
 		go func(result chan<- certificateObservation) {
-			ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 			defer cancel()
 			startedAt := time.Now()
-			result <- certificateObservation{startedAt: startedAt, certs: lookup(ctx)}
+			result <- certificateObservation{startedAt: startedAt, certs: lookup(lookupCtx)}
 		}(inFlight)
-		return last
+		return last, true
 	}
 }
 
