@@ -3,6 +3,7 @@ package up
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -336,6 +337,36 @@ func TestCertificateLister(t *testing.T) {
 		require.Empty(t, lister(t.Context()))
 		require.Len(t, lister(t.Context()), 1)
 		require.Equal(t, 2, calls)
+	})
+
+	t.Run("backs off when fresh credentials are rejected too", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rejected := fakeDynamic()
+			rejected.PrependReactor("list", "certificates", func(clienttesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewUnauthorized("rejected")
+			})
+			calls := 0
+			lister := certificateLister(client(rejected, &calls), "plrl-console", "console.example.com")
+			// the first rejection refreshes at once, the second starts the backoff
+			for i := 0; i < 4; i++ {
+				require.Empty(t, lister(t.Context()))
+			}
+			require.Equal(t, 2, calls)
+			time.Sleep(2 * retryInterval)
+			require.Empty(t, lister(t.Context()))
+			require.Equal(t, 3, calls)
+		})
+	})
+
+	t.Run("gives up for good on an unsupported provider", func(t *testing.T) {
+		calls := 0
+		lister := certificateLister(func(context.Context) (dynamic.Interface, error) {
+			calls++
+			return nil, fmt.Errorf("%w %q", errUnsupportedProvider, "linode")
+		}, "plrl-console", "console.example.com")
+		require.Empty(t, lister(t.Context()))
+		require.Empty(t, lister(t.Context()))
+		require.Equal(t, 1, calls)
 	})
 
 	t.Run("gives up for good when cert-manager isn't installed", func(t *testing.T) {

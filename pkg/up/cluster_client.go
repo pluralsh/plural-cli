@@ -1,9 +1,11 @@
 package up
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -37,13 +39,15 @@ func (c *Context) clusterClient(ctx context.Context) (dynamic.Interface, error) 
 	case api.ProviderAzure:
 		conf, err = aksConfig(ctx, c.Manifest, cloudOutput)
 	default:
-		return nil, fmt.Errorf("certificate lookup is unavailable for provider %q", c.Manifest.Provider)
+		return nil, fmt.Errorf("%w %q", errUnsupportedProvider, c.Manifest.Provider)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return dynamic.NewForConfig(conf)
 }
+
+var errUnsupportedProvider = errors.New("certificate lookup is unavailable for provider")
 
 type cloudCommand func(context.Context, string, ...string) ([]byte, error)
 
@@ -56,6 +60,11 @@ func cloudOutput(ctx context.Context, name string, args ...string) ([]byte, erro
 		return nil, ctx.Err()
 	}
 	if err != nil {
+		// Output keeps the CLI's stderr, which is the only place it says what went wrong.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+			return nil, fmt.Errorf("%s %s: %w: %s", name, args[0], err, bytes.TrimSpace(exit.Stderr))
+		}
 		return nil, fmt.Errorf("%s %s: %w", name, args[0], err)
 	}
 	return out, nil

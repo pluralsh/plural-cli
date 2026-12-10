@@ -153,3 +153,14 @@ func TestCredentialCommandDeadline(t *testing.T) {
 	assert.Less(t, time.Since(start), 2*time.Second)
 	t.Logf("credential command with a 30ms deadline returned in %v", time.Since(start).Round(time.Millisecond))
 }
+
+func TestCloudOutputReportsStderr(t *testing.T) {
+	// Use a copy of this test process as a failing cloud CLI on every supported OS.
+	if os.Getenv("PLURAL_TEST_FAILING_CREDENTIAL") == "1" {
+		fmt.Fprintln(os.Stderr, "token has expired")
+		os.Exit(3)
+	}
+	t.Setenv("PLURAL_TEST_FAILING_CREDENTIAL", "1")
+	_, err := cloudOutput(t.Context(), os.Args[0], "-test.run=^TestCloudOutputReportsStderr$")
+	require.ErrorContains(t, err, "exit status 3: token has expired")
+}

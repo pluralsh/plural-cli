@@ -189,11 +189,13 @@ func certificateLister(client func(context.Context) (dynamic.Interface, error), 
 				return nil
 			}
 			dyn, err = client(ctx)
+			if errors.Is(err, errUnsupportedProvider) {
+				disabled = true
+				return nil
+			}
 			if err != nil {
 				nextSetup = time.Now().Add(delay)
 				delay = min(2*delay, time.Minute)
-			} else {
-				delay = retryInterval
 			}
 		}
 		if err == nil {
@@ -201,13 +203,22 @@ func certificateLister(client func(context.Context) (dynamic.Interface, error), 
 			certs, err = kubernetes.CertificatesForHost(ctx, dyn, namespace, host)
 			switch {
 			case err == nil:
+				delay = retryInterval
 				return certs
 			case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
 				disabled = true
 				return nil
 			case apierrors.IsUnauthorized(err):
-				// The provider token may have expired while waiting for issuance.
 				dyn = nil
+				if delay == retryInterval {
+					// The provider token expires during a long wait for issuance, so the
+					// first rejection is routine: refresh on the next lookup, quietly.
+					delay *= 2
+					return nil
+				}
+				// A fresh token was rejected too, so back off like a failed setup.
+				nextSetup = time.Now().Add(delay)
+				delay = min(2*delay, time.Minute)
 			}
 		}
 		if !warned && !errors.Is(err, context.Canceled) {
