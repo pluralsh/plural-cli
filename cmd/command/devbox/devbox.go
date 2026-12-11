@@ -51,6 +51,7 @@ var sizingFlags = []cli.Flag{
 	cli.StringFlag{Name: "memory", Usage: "memory per devbox (default 4Gi, 2Gi when that doesn't fit)"},
 	cli.StringFlag{Name: "disk", Usage: "disk per devbox (default 20Gi)"},
 	cli.IntFlag{Name: "max-instances", Usage: "most devboxes of this runner running at once (default: as many as fit)"},
+	cli.StringFlag{Name: "disk-budget", Usage: "node disk this runner's devboxes may fill, e.g. 200Gi (default: the free space the host probe finds under /var/lib/ate, less other runners' budgets; required without the probe)"},
 	cli.StringFlag{Name: "runner-chart-version", Usage: "devbox-runner chart version", Value: bootstrap.DefaultRunnerVersion},
 	cli.StringFlag{Name: "charts-url", Usage: "Helm repository (oci:// or https://) with the agent-substrate and devbox-runner charts, e.g. a mirror", Value: bootstrap.ChartsRepository},
 }
@@ -61,14 +62,14 @@ func (p *Plural) commands() []cli.Command {
 			Name:  "up",
 			Usage: "turns this machine into a devbox runner registered with Plural Console",
 			Description: "Starts a single-node k3s cluster from the k3s binary already installed (or uses --existing-cluster), checks it can run " +
-				"devboxes, registers it in its own Console project, installs the deployment operator, and sets up Agent Substrate and a devbox " +
-				"runner. It never downloads or installs k3s or other binaries; when something is missing it says how to get it. Re-running it " +
-				"resumes an interrupted setup. On macOS, run k3s in a Lima VM and use --existing-cluster.",
+				"devboxes, registers it in a Console project set up by the devbox-device entry of the service catalog, and installs the deployment " +
+				"operator. Console then deploys the project's Agent Substrate and a default runner, sized from this device's CPU, memory and disk. " +
+				"It never downloads or installs k3s or other binaries; when something is missing it says how to get it. Re-running it " +
+				"resumes an interrupted setup, and re-plans the default runner's sizes. On macOS, run k3s in a Lima VM and use --existing-cluster.",
 			Flags: append(append(append([]cli.Flag{
-				cli.StringFlag{Name: "project", Usage: "Console project for this device; an existing one is reused, which is how devices share a project (default: devbox-<hostname>-<id>)"},
-				cli.StringFlag{Name: "name", Usage: "cluster handle in Console (default: same as the default project name)"},
-				cli.StringFlag{Name: "substrate-version", Usage: "agent-substrate chart version for a new project", Value: bootstrap.DefaultSubstrateVersion},
-				cli.BoolFlag{Name: "skip-checks", Usage: "skip the host probe (for clusters whose admission policy rejects it); set --sandbox explicitly"},
+				cli.StringFlag{Name: "project", Usage: "Console project for this device, set up by the devbox-device service catalog entry (default: pick one)"},
+				cli.StringFlag{Name: "name", Usage: "cluster handle in Console (default: devbox-<hostname>-<id>)"},
+				cli.BoolFlag{Name: "skip-checks", Usage: "skip the host probe (for clusters whose admission policy rejects it); set --sandbox and --disk-budget explicitly"},
 				cli.BoolFlag{Name: "print-root-steps", Usage: "print the commands that need root instead of running them"},
 				cli.BoolFlag{Name: "yes", Usage: "don't ask before running commands with sudo"},
 				cli.DurationFlag{Name: "wait", Usage: "how long to wait for the runner to become ready (0 doesn't wait)", Value: 20 * time.Minute},
@@ -101,8 +102,8 @@ func (p *Plural) commands() []cli.Command {
 		{
 			Name:  "down",
 			Usage: "removes this machine's devbox setup from Console",
-			Description: "Deletes the runners, the project's Agent Substrate when this device created it and no other device uses it, " +
-				"the cluster's registration (waiting for Console to remove its services), and the project when the CLI created it. " +
+			Description: "Removes the runners, Agent Substrate's SandboxConfigs and the cluster's registration (waiting for Console to remove " +
+				"its services). The project and its global services are the service catalog's and stay for the project's other devices. " +
 				"With --purge it also stops and removes the CLI's k3s cluster and its data. Re-run it to finish what Console hadn't removed yet.",
 			Flags: append([]cli.Flag{
 				cli.BoolFlag{Name: "purge", Usage: "also stop and delete the k3s cluster the CLI created, with all devbox data"},
@@ -110,6 +111,29 @@ func (p *Plural) commands() []cli.Command {
 				cli.BoolFlag{Name: "yes", Usage: "don't ask for confirmation"},
 			}, consoleFlags...),
 			Action: p.handleDown,
+		},
+		{
+			Name:  "defaults",
+			Usage: "manages the runner settings the devices of this machine's project share",
+			Description: "Shared settings live in a service context of the project, so every device in it uses them: runner add takes them " +
+				"where no flag is given. The default runner plural devbox up registers takes only cpu, memory and disk from them, as its " +
+				"agents, image and SCM connections come from the project's devbox-device service catalog entry. Sizing that depends on the device (--max-instances, --disk-budget, " +
+				"--sandbox) stays per device. Reading them needs read access to the project, and saving them write access. " +
+				"Runners that exist already keep their settings.",
+			Subcommands: []cli.Command{
+				{
+					Name:   "get",
+					Usage:  "shows the project's shared runner settings",
+					Flags:  consoleFlags,
+					Action: p.handleDefaultsGet,
+				},
+				{
+					Name:   "set",
+					Usage:  "saves the project's shared runner settings, keeping the ones not given unless --clear is set",
+					Flags:  append(append([]cli.Flag{}, defaultsFlags...), consoleFlags...),
+					Action: p.handleDefaultsSet,
+				},
+			},
 		},
 		{
 			Name:  "runner",

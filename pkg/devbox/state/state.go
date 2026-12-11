@@ -36,9 +36,6 @@ const (
 type Charts struct {
 	URL           string `json:"url,omitempty"`
 	RunnerVersion string `json:"runnerVersion,omitempty"`
-	// SubstrateVersion is the agent-substrate chart version a new project's global service gets, when the user chose
-	// one; empty means the CLI's default.
-	SubstrateVersion string `json:"substrateVersion,omitempty"`
 }
 
 type State struct {
@@ -66,6 +63,9 @@ type State struct {
 	Cluster   *Cluster   `json:"cluster,omitempty"`
 	Substrate *Substrate `json:"substrate,omitempty"`
 	Runners   []Runner   `json:"runners,omitempty"`
+	// PendingRunners are runners down removed from Console whose DevboxRunners may still be on the cluster. down
+	// keeps them until Agent Substrate's SandboxConfigs, which their devboxes use, are dealt with.
+	PendingRunners []string `json:"pendingRunners,omitempty"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -78,11 +78,10 @@ type K3s struct {
 	Version    string `json:"version"`
 }
 
+// Project is the service catalog's project the device joined.
 type Project struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// Created is set when the CLI created the project, so down may delete it once it's empty.
-	Created bool `json:"created"`
 }
 
 type Cluster struct {
@@ -92,21 +91,30 @@ type Cluster struct {
 	Created bool `json:"created"`
 }
 
+// Substrate is the project's Agent Substrate global service, which the service catalog set up.
 type Substrate struct {
 	GlobalServiceID string `json:"globalServiceId"`
 	Name            string `json:"name"`
-	// Created is set when this device created the project's global service rather than reusing another's.
-	Created bool `json:"created"`
 }
 
 type Runner struct {
-	Name         string `json:"name"`
-	ServiceID    string `json:"serviceId"`
-	SandboxClass string `json:"sandboxClass"`
+	Name      string `json:"name"`
+	ServiceID string `json:"serviceId"`
+	// Catalog is set for the default runner the project's catalog global service deploys, from the sizes up writes
+	// into the cluster's metadata. It has no service of the CLI's: down removes it by untagging the cluster.
+	Catalog bool `json:"catalog,omitempty"`
+	// InstanceCPU, InstanceMemory and InstanceDisk are each devbox's sizes, which a re-run of up keeps.
+	InstanceCPU    string `json:"instanceCpu,omitempty"`
+	InstanceMemory string `json:"instanceMemory,omitempty"`
+	InstanceDisk   string `json:"instanceDisk,omitempty"`
+	SandboxClass   string `json:"sandboxClass"`
 	// WorkerCPU and WorkerMemory are the worker's limits, the share of the node this runner's instances use.
 	WorkerCPU    string `json:"workerCpu"`
 	WorkerMemory string `json:"workerMemory"`
 	MaxInstances int32  `json:"maxInstances"`
+	// DiskBudget is the node disk this runner's devboxes may fill (its WorkerPool's diskSize). Other runners on the
+	// device are sized around it.
+	DiskBudget string `json:"diskBudget,omitempty"`
 }
 
 // Path is ~/.plural/devbox.yml.

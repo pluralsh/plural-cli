@@ -11,7 +11,6 @@ import (
 
 	consoleerrors "github.com/pluralsh/plural-cli/pkg/console/errors"
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
-	"github.com/pluralsh/plural-cli/pkg/utils"
 )
 
 // RemoveRunner deletes a runner's service; the agent then deletes the DevboxRunner, and the operator drains it.
@@ -26,39 +25,19 @@ func (b *Bootstrapper) RemoveRunner(r state.Runner) error {
 	return nil
 }
 
-// RemoveSubstrateIfLast deletes the project's substrate global service when this device created it and no other
-// device in the project uses it: deleting it takes Substrate from every device it's on. One this device reused is
-// left to whoever created it.
-//
-// It reports whether the service is gone. One that stays must keep its project: deleting the project would leave the
-// service without one, and Console would then deploy it to devices outside the project.
-func (b *Bootstrapper) RemoveSubstrateIfLast(project *state.Project, substrate *state.Substrate, clusterID string) (bool, error) {
-	if project == nil || substrate == nil || substrate.GlobalServiceID == "" {
+// ClusterGone reports whether Console no longer has the cluster, as after it was detached there.
+func (b *Bootstrapper) ClusterGone(cluster *state.Cluster) (bool, error) {
+	if cluster == nil || cluster.ID == "" {
 		return true, nil
 	}
-	if !substrate.Created {
-		b.logf("Kept %s: another device created it", substrate.Name)
-		return false, nil
+	existing, err := b.Console.GetCluster(&cluster.ID, nil)
+	if consoleerrors.NotFound(err) || (err == nil && existing == nil) {
+		return true, nil
 	}
-	clusters, err := b.Console.ListProjectClusters(project.ID, map[string]string{DeviceTagName: DeviceTagValue})
 	if err != nil {
-		return false, fmt.Errorf("listing the project's devices: %w", err)
+		return false, fmt.Errorf("looking up cluster %s in Console: %w", cluster.Handle, err)
 	}
-	var others []string
-	for _, c := range clusters {
-		if c.ID != clusterID && c.DeletedAt == nil {
-			others = append(others, c.Name)
-		}
-	}
-	if len(others) > 0 {
-		b.logf("Keeping %s: devices %v still use it", substrate.Name, others)
-		return false, nil
-	}
-	if err := b.Console.DeleteGlobalService(substrate.GlobalServiceID); err != nil && !consoleerrors.NotFound(err) {
-		return false, fmt.Errorf("deleting global service %s: %w", substrate.Name, err)
-	}
-	b.logf("Deleted %s", substrate.Name)
-	return true, nil
+	return false, nil
 }
 
 // RemoveCluster takes the cluster out of Console and reports whether it's gone. With detach, Console forgets it
@@ -112,19 +91,4 @@ func (b *Bootstrapper) RemoveCluster(ctx context.Context, cluster *state.Cluster
 	}
 	b.logf("Removed cluster %s from Console", cluster.Handle)
 	return true, nil
-}
-
-// RemoveProjectIfCreated deletes the project when this CLI created it and its cluster is gone. Console refuses while
-// anything else lives in it, such as another device, which leaves the project to whoever removes the last of those.
-// It reports whether the project is gone or was never this CLI's to delete.
-func (b *Bootstrapper) RemoveProjectIfCreated(project *state.Project) bool {
-	if project == nil || !project.Created {
-		return true
-	}
-	if err := b.Console.DeleteProject(project.ID); err != nil && !consoleerrors.NotFound(err) {
-		utils.Warn("Kept project %s: %v. Run down again, or delete it in Console once it's empty.\n", project.Name, err)
-		return false
-	}
-	b.logf("Deleted project %s", project.Name)
-	return true
 }

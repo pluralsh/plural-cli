@@ -25,7 +25,7 @@ func TestSaveAndLoad(t *testing.T) {
 		Kubeconfig:    "/home/me/.plural/devbox-kubeconfig",
 		KubeSystemUID: "uid",
 		K3s:           &state.K3s{Unit: "plural-devbox-k3s.service", Version: "v1.37.2+k3s1"},
-		Project:       &state.Project{ID: "p1", Name: "devbox-orin-abc123", Created: true},
+		Project:       &state.Project{ID: "p1", Name: "devbox-orin-abc123"},
 	}
 	s.SetRunner(state.Runner{Name: "default", SandboxClass: "gvisor", WorkerMemory: "4Gi"})
 	require.NoError(t, s.SaveTo(path))
