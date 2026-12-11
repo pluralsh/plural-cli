@@ -2,6 +2,8 @@ package up
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -59,16 +61,76 @@ func doTestDns(domain string) error {
 	return fmt.Errorf("could not resolve %s dns domain, you likely need to wait for this to propagate", domain)
 }
 
+const (
+	pingTimeout  = 5 * time.Minute
+	pingInterval = 10 * time.Second
+	// certificateTimeout is how long ping keeps going while the console has no valid certificate.
+	// ACME issuance has been seen to take ~15 minutes.
+	certificateTimeout = 30 * time.Minute
+)
+
 func ping(url string) error {
-	ping := fmt.Sprintf("Pinging %s...\n", url)
-	return retrier(ping, "Found status code 200, console up!\n", func() error {
-		resp, err := http.Get(url)
-		if err == nil && resp.StatusCode == http.StatusOK {
+	return pingWith(http.DefaultClient, url, pingTimeout, certificateTimeout, pingInterval)
+}
+
+// pingWith gives the console timeout to answer with a 200. Until cert-manager has issued the
+// console's certificate the ingress serves a default one, which fails verification, so while
+// that is the failure the wait is extended up to certTimeout, and timeout starts over once the
+// certificate is in place.
+func pingWith(client *http.Client, url string, timeout, certTimeout, interval time.Duration) error {
+	start := time.Now()
+	deadline := start.Add(timeout)
+	waitingForCert := false
+	for {
+		fmt.Printf("Pinging %s...\n", url)
+		err := get(client, url)
+		if err == nil {
+			utils.Success("Found status code 200, console up!\n")
 			return nil
 		}
 
-		return fmt.Errorf("console failed to become ready after 5 minutes, you might want to inspect the resources in the plrl-console namespace")
-	})
+		var certErr *tls.CertificateVerificationError
+		switch {
+		case !errors.As(err, &certErr):
+			if time.Now().After(deadline) {
+				return fmt.Errorf("console failed to become ready after %d minutes, you might want to inspect the resources in the plrl-console namespace",
+					int(timeout.Minutes()))
+			}
+		case time.Since(start) >= certTimeout:
+			return fmt.Errorf("console's TLS certificate was not issued after %d minutes, inspect it with `kubectl describe certificates -n plrl-console`: %w",
+				int(certTimeout.Minutes()), certErr)
+		default:
+			if !waitingForCert {
+				utils.Highlight("Console's TLS certificate isn't issued yet, this can take a while...\n")
+				waitingForCert = true
+			}
+			deadline = time.Now().Add(timeout)
+		}
+
+		time.Sleep(interval)
+	}
+}
+
+func get(client *http.Client, url string) error {
+	// one hung request must not outlast the wait
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status code %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // waitForConsole polls until the console deployment in plrl-console has at least
