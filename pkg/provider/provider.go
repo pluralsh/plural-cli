@@ -51,6 +51,7 @@ func GetProvider() (providerapi.Provider, error) {
 
 func SetCloudFlag(cloud bool) {
 	cloudFlag = cloud
+	gcp.SetCloudFlag(cloud)
 }
 
 func SetDryrunFlag(dryRun bool) {
