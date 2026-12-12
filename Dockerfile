@@ -31,11 +31,14 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
     -X \"github.com/pluralsh/plural-cli/pkg/common.Date=${APP_DATE}\"" \
     -o plural ./cmd/plural
 
-FROM golang:1.27.3-alpine3.24 AS final
+FROM dhi.io/alpine-base:3.23-dev AS final
 
 WORKDIR /
 
-RUN apk update && apk add --no-cache git build-base
+# The golang base image put /go/bin on PATH; keep that so `plural` still resolves
+ENV PATH=/go/bin:$PATH
+
+RUN apk add --no-cache git build-base
 
 # Copy nonroot user and switch to it
 COPY --from=user /etc/passwd /etc/passwd
