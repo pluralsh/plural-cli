@@ -35,7 +35,7 @@ FROM golang:1.27.3-alpine3.24 AS final
 
 WORKDIR /
 
-RUN apk update && apk add --no-cache git build-base
+RUN apk update && apk upgrade --no-cache && apk add --no-cache git build-base
 
 # Copy nonroot user and switch to it
 COPY --from=user /etc/passwd /etc/passwd
