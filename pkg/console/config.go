@@ -49,7 +49,8 @@ func (conf *Config) Validate() error {
 		return fmt.Errorf("invalid url: %s", err.Error())
 	}
 
-	if url.Scheme != "https" {
+	// the only plain http consoles are the loopback proxies workloads run beside their tools, see consoleScheme
+	if url.Scheme != "https" && consoleScheme(url) != "http" {
 		return fmt.Errorf("url scheme must be https")
 	}
 
