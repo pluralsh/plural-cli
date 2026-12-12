@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"time"
@@ -120,7 +121,7 @@ func NormalizeExtUrl(url string) string {
 		}
 	}
 
-	return fmt.Sprintf("https://%s/ext/gql", parsed.Host)
+	return fmt.Sprintf("%s://%s/ext/gql", consoleScheme(parsed), parsed.Host)
 }
 
 func NormalizeUrl(url string) string {
@@ -138,7 +139,25 @@ func NormalizeUrl(url string) string {
 		}
 	}
 
-	return fmt.Sprintf("https://%s/gql", parsed.Host)
+	return fmt.Sprintf("%s://%s/gql", consoleScheme(parsed), parsed.Host)
+}
+
+// consoleScheme is https for every console, since the console is always served over TLS, except one on the loopback
+// interface.  Those are the proxies workloads run beside their tools, which attach short lived credentials to requests
+// on their way to the real console, and can't serve TLS with a certificate the tools would trust.
+func consoleScheme(parsed *neturl.URL) string {
+	if parsed.Scheme != "http" {
+		return "https"
+	}
+
+	host := parsed.Hostname()
+	if host == "localhost" {
+		return "http"
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return "http"
+	}
+	return "https"
 }
 
 func (c *consoleClient) Url() string {

@@ -39,6 +39,36 @@ func TestNormalizeUrl(t *testing.T) {
 			url:            "https://console.test.onplural.sh",
 			expectedResult: "https://console.test.onplural.sh/gql",
 		},
+		{
+			name:           `loopback consoles are plain http, they're proxies on the same host`,
+			url:            "http://127.0.0.1:38211/gql",
+			expectedResult: "http://127.0.0.1:38211/gql",
+		},
+		{
+			name:           `localhost is loopback`,
+			url:            "http://localhost:8080",
+			expectedResult: "http://localhost:8080/gql",
+		},
+		{
+			name:           `an ipv6 loopback is too`,
+			url:            "http://[::1]:8080/gql",
+			expectedResult: "http://[::1]:8080/gql",
+		},
+		{
+			name:           `loopback over https stays https`,
+			url:            "https://127.0.0.1:8080/gql",
+			expectedResult: "https://127.0.0.1:8080/gql",
+		},
+		{
+			name:           `only loopback hosts may use http`,
+			url:            "http://10.0.0.5:8080/gql",
+			expectedResult: "https://10.0.0.5:8080/gql",
+		},
+		{
+			name:           `a host merely named like loopback is not`,
+			url:            "http://localhost.evil.example.com/gql",
+			expectedResult: "https://localhost.evil.example.com/gql",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
