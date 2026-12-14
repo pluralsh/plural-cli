@@ -77,6 +77,33 @@ func TestSizeHonoursOverrides(t *testing.T) {
 	assert.Equal(t, "50Gi", plan.InstanceDisk.String())
 }
 
+func TestSizeFitsTheDiskBudget(t *testing.T) {
+	// 80% of 200Gi is 160Gi. A gVisor slot takes a 20Gi home and two 4Gi snapshots, 28Gi: five fit, where CPU and
+	// memory would allow 15.
+	plan, err := capacity.Size(capacity.Input{NodeCPU: q("32"), NodeMemory: q("64Gi"), DiskBudget: qp("200Gi")})
+	require.NoError(t, err)
+	assert.Equal(t, int32(5), plan.MaxInstances)
+	assert.Equal(t, "200Gi", plan.DiskSize.String())
+
+	// A microVM slot also holds Docker's 20Gi image twice, running and suspended: 68Gi, so two fit.
+	plan, err = capacity.Size(capacity.Input{NodeCPU: q("32"), NodeMemory: q("64Gi"), MicroVM: true, DiskBudget: qp("200Gi")})
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), plan.MaxInstances)
+
+	// The image is the disk in whole GiB, rounded up, as the operator sizes it.
+	plan, err = capacity.Size(capacity.Input{NodeCPU: q("32"), NodeMemory: q("64Gi"), MicroVM: true, InstanceDisk: qp("10500Mi"), DiskBudget: qp("100Gi")})
+	require.NoError(t, err)
+	// 80Gi over 10500Mi + 8Gi + 2*11Gi (about 40.3Gi).
+	assert.Equal(t, int32(1), plan.MaxInstances)
+
+	_, err = capacity.Size(capacity.Input{NodeCPU: q("32"), NodeMemory: q("64Gi"), DiskBudget: qp("30Gi")})
+	assert.ErrorContains(t, err, "not enough disk")
+
+	plan, err = capacity.Size(capacity.Input{NodeCPU: q("32"), NodeMemory: q("64Gi")})
+	require.NoError(t, err)
+	assert.True(t, plan.DiskSize.IsZero(), "without a budget disk stays out of the plan")
+}
+
 func TestSizeTooSmall(t *testing.T) {
 	_, err := capacity.Size(capacity.Input{NodeCPU: q("2"), NodeMemory: q("4Gi")})
 	assert.ErrorContains(t, err, "not enough room")

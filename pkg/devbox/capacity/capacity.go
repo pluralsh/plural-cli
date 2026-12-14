@@ -29,6 +29,12 @@ const (
 	workerMemoryReserve  = 128 * mib
 	microVMBaseOverhead  = 4 * mib
 	microVMOverheadPerGi = 72 * mib
+
+	// These match the operator's disk sizing too: it keeps diskReservePercent of the worker's disk for the image
+	// cache and snapshot staging, and budgets each instance slot its home plus memory-sized snapshots, its own and
+	// suspendedSnapshots more of suspended instances still on the node.
+	diskReservePercent = 20
+	suspendedSnapshots = 1
 )
 
 type Input struct {
@@ -45,6 +51,9 @@ type Input struct {
 	InstanceDisk   *resource.Quantity
 	// MaxInstances caps how many instances run at once; 0 fits as many as the node allows.
 	MaxInstances int32
+	// DiskBudget is the node disk this runner may fill: its homes, snapshots and, in microVMs, Docker's images.
+	// Nil leaves disk out of the plan.
+	DiskBudget *resource.Quantity
 }
 
 type Plan struct {
@@ -54,6 +63,8 @@ type Plan struct {
 	WorkerCPU      resource.Quantity
 	WorkerMemory   resource.Quantity
 	MaxInstances   int32
+	// DiskSize is the worker's disk budget (the WorkerPool's diskSize), zero without Input.DiskBudget.
+	DiskSize resource.Quantity
 }
 
 // Size plans a runner's worker, or explains why it doesn't fit.
@@ -97,12 +108,24 @@ func Size(in Input) (*Plan, error) {
 	}
 
 	fits := min(freeMemory/perInstance, freeCPU/instanceCPU)
+	var diskSize resource.Quantity
+	if in.DiskBudget != nil {
+		slot := slotDisk(disk.Value(), instanceMemory, in.MicroVM)
+		usable := in.DiskBudget.Value() * (100 - diskReservePercent) / 100
+		if usable < slot {
+			return nil, fmt.Errorf("not enough disk for a devbox of %s disk and %s memory: it needs %s (its home, snapshots%s), and %s of the %s disk budget is usable after the %d%% kept for images and staging",
+				bytes(disk.Value()), bytes(instanceMemory), bytes(slot), lo(in.MicroVM, " and Docker's disk image", ""), bytes(max(usable, 0)), in.DiskBudget.String(), diskReservePercent)
+		}
+		fits = min(fits, usable/slot)
+		diskSize = *in.DiskBudget
+	}
 	count := int32(fits)
 	if in.MaxInstances > 0 && in.MaxInstances < count {
 		count = in.MaxInstances
 	}
 
 	return &Plan{
+		DiskSize:       diskSize,
 		InstanceCPU:    *resource.NewMilliQuantity(instanceCPU, resource.DecimalSI),
 		InstanceMemory: *resource.NewQuantity(instanceMemory, resource.BinarySI),
 		InstanceDisk:   disk,
@@ -118,6 +141,30 @@ func footprint(memory int64, microVM bool) int64 {
 		return memory
 	}
 	return memory + microVMBaseOverhead + memory*microVMOverheadPerGi/gib
+}
+
+// slotDisk is the node disk one instance slot takes: the home (a durable dir on the node), its own snapshot and
+// suspendedSnapshots more, memory-sized, and in a microVM Docker's disk image. The operator sizes that image to the
+// home's size in whole GiB, and until Substrate archives it sparsely, each suspended instance's snapshot holds it
+// in full again.
+func slotDisk(disk, memory int64, microVM bool) int64 {
+	snapshots := int64(1 + suspendedSnapshots)
+	slot := disk + snapshots*memory
+	if microVM {
+		slot += (1 + suspendedSnapshots) * roundUpGiB(disk)
+	}
+	return slot
+}
+
+func roundUpGiB(b int64) int64 {
+	return (b + gib - 1) / gib * gib
+}
+
+func lo(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
 }
 
 func roundUpMiB(b int64) int64 {

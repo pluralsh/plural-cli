@@ -47,7 +47,7 @@ const (
 var (
 	MinMemory  = resource.MustParse("6Gi")
 	WarnMemory = resource.MustParse("12Gi")
-	MinDisk    = resource.MustParse("30Gi")
+	MinDisk    = resource.MustParse("35Gi") // one gVisor devbox at the default sizes, with the operator's 20% reserve
 	WarnDisk   = resource.MustParse("60Gi")
 )
 
@@ -237,12 +237,12 @@ func checkNode(ctx context.Context, r *Report, client kubernetes.Interface) (*No
 func checkDisk(r *Report, free resource.Quantity) {
 	switch {
 	case free.Cmp(MinDisk) < 0:
-		r.add("disk", Fail, fmt.Sprintf("%s free under /var/lib, below the %s minimum", free.String(), MinDisk.String()),
+		r.add("disk", Fail, fmt.Sprintf("%s free under /var/lib/ate, below the %s minimum", free.String(), MinDisk.String()),
 			"Devbox homes, snapshots and images all live on this disk. Free up space or add a larger disk.")
 	case free.Cmp(WarnDisk) < 0:
-		r.add("disk", Warn, fmt.Sprintf("%s free under /var/lib: snapshots fill it quickly", free.String()), "")
+		r.add("disk", Warn, fmt.Sprintf("%s free under /var/lib/ate: snapshots fill it quickly", free.String()), "")
 	default:
-		r.add("disk", Pass, free.String()+" free under /var/lib", "")
+		r.add("disk", Pass, free.String()+" free under /var/lib/ate", "")
 	}
 }
 

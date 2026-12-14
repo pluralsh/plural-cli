@@ -2,13 +2,17 @@ package devbox
 
 import (
 	"flag"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli"
+	"golang.org/x/term"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
+	"github.com/pluralsh/plural-cli/pkg/devbox/preflight"
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
 )
 
@@ -36,34 +40,166 @@ func TestAutoSandbox(t *testing.T) {
 	assert.Equal(t, "gvisor", autoSandbox(&state.State{}))
 }
 
+func TestPlanRunnerTakesSharedDefaultsUnderFlags(t *testing.T) {
+	ctx := func(args ...string) *cli.Context {
+		set := flag.NewFlagSet("up", flag.ContinueOnError)
+		for _, f := range sizingFlags {
+			f.Apply(set)
+		}
+		require.NoError(t, set.Parse(args))
+		return cli.NewContext(nil, set, nil)
+	}
+	node := &preflight.Node{CPU: resource.MustParse("16"), Memory: resource.MustParse("64Gi"), Probed: true, DiskFree: resource.MustParse("500Gi")}
+	shared := &bootstrap.RunnerDefaults{Agents: []string{"codex"}, Image: "ghcr.io/acme/devbox:1", Memory: "8Gi", Disk: "40Gi"}
+
+	r, err := planRunner(ctx(), &state.State{}, node, "gvisor", "default", shared)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"codex"}, r.Agents)
+	assert.Equal(t, "ghcr.io/acme/devbox:1", r.Image)
+	assert.Equal(t, "8Gi", r.Plan.InstanceMemory.String())
+	assert.Equal(t, "40Gi", r.Plan.InstanceDisk.String())
+
+	r, err = planRunner(ctx("--agent", "pi", "--memory", "2Gi"), &state.State{}, node, "gvisor", "default", shared)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pi"}, r.Agents, "flags win")
+	assert.Equal(t, "2Gi", r.Plan.InstanceMemory.String())
+	assert.Equal(t, "40Gi", r.Plan.InstanceDisk.String(), "what no flag sets still comes from the project")
+
+	r, err = planRunner(ctx(), &state.State{}, node, "gvisor", "default", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"claude"}, r.Agents)
+	assert.Equal(t, "20Gi", r.Plan.InstanceDisk.String())
+
+	_, err = planRunner(ctx("--agent", "claud"), &state.State{}, node, "gvisor", "default", nil)
+	assert.ErrorContains(t, err, `unknown agent "claud"`)
+}
+
+func TestDiskBudget(t *testing.T) {
+	probed := &preflight.Node{Probed: true, DiskFree: resource.MustParse("500Gi")}
+	st := &state.State{Runners: []state.Runner{{Name: "first", DiskBudget: "200Gi"}}}
+
+	// A new runner gets the free space less the other runners' budgets.
+	b, err := diskBudget("", st, probed, "second")
+	require.NoError(t, err)
+	assert.Equal(t, "300Gi", b.String())
+
+	// A runner keeps the budget it was set up with, and the flag overrides everything.
+	b, err = diskBudget("", st, probed, "first")
+	require.NoError(t, err)
+	assert.Equal(t, "200Gi", b.String())
+	b, err = diskBudget("80Gi", st, nil, "first")
+	require.NoError(t, err)
+	assert.Equal(t, "80Gi", b.String())
+
+	_, err = diskBudget("", st, &preflight.Node{}, "second")
+	assert.ErrorContains(t, err, "set --disk-budget", "without a probe the flag is required")
+	_, err = diskBudget("", st, &preflight.Node{Probed: true, DiskFree: resource.MustParse("150Gi")}, "second")
+	assert.ErrorContains(t, err, "no disk left")
+	_, err = diskBudget("0", st, probed, "second")
+	assert.ErrorContains(t, err, "more than zero")
+	_, err = diskBudget("lots", st, probed, "second")
+	assert.ErrorContains(t, err, "--disk-budget")
+
+	b, err = diskBudget("100Gi", st, probed, "second")
+	require.NoError(t, err)
+	assert.Equal(t, "100Gi", b.String())
+	b, err = diskBudget("", st, probed, "first")
+	require.NoError(t, err)
+	assert.Equal(t, "200Gi", b.String(), "a runner with a budget keeps it")
+}
+
 func TestCharts(t *testing.T) {
 	ctx := func(args ...string) *cli.Context {
 		set := flag.NewFlagSet("up", flag.ContinueOnError)
 		set.String("charts-url", bootstrap.ChartsRepository, "")
 		set.String("runner-chart-version", bootstrap.DefaultRunnerVersion, "")
-		set.String("substrate-version", bootstrap.DefaultSubstrateVersion, "")
 		require.NoError(t, set.Parse(args))
 		return cli.NewContext(nil, set, nil)
 	}
-	recorded := &state.State{Charts: &state.Charts{URL: "https://mirror.example/charts", RunnerVersion: "0.1.0-byod.1", SubstrateVersion: "0.1.2-byod.1"}}
+	recorded := &state.State{Charts: &state.Charts{URL: "https://mirror.example/charts", RunnerVersion: "0.1.0-byod.1"}}
 
-	// A first up uses the defaults, and records no agent-substrate version: a later CLI's default applies.
+	// A first run uses the defaults.
 	assert.Equal(t, &state.Charts{URL: bootstrap.ChartsRepository, RunnerVersion: bootstrap.DefaultRunnerVersion},
 		charts(ctx(), &state.State{}))
-	// A chosen agent-substrate version is recorded.
-	assert.Equal(t, "0.1.2-byod.1", charts(ctx("--substrate-version", "0.1.2-byod.1"), &state.State{}).SubstrateVersion)
-	// An up without the flags keeps what the device was set up from.
+	// A run without the flags keeps what the device was set up from.
 	assert.Equal(t, recorded.Charts, charts(ctx(), recorded))
 	// Flags win.
-	assert.Equal(t, &state.Charts{URL: "oci://other", RunnerVersion: "0.1.0-byod.1", SubstrateVersion: "0.1.3"},
-		charts(ctx("--charts-url", "oci://other", "--substrate-version", "0.1.3"), recorded))
+	assert.Equal(t, &state.Charts{URL: "oci://other", RunnerVersion: "0.1.0-byod.1"},
+		charts(ctx("--charts-url", "oci://other"), recorded))
+}
 
-	// runner add has no --substrate-version flag and keeps the recorded version.
-	set := flag.NewFlagSet("add", flag.ContinueOnError)
-	set.String("charts-url", bootstrap.ChartsRepository, "")
-	set.String("runner-chart-version", bootstrap.DefaultRunnerVersion, "")
-	require.NoError(t, set.Parse(nil))
-	assert.Equal(t, recorded.Charts, charts(cli.NewContext(nil, set, nil), recorded))
+func sizingContext(t *testing.T, args ...string) *cli.Context {
+	t.Helper()
+	set := flag.NewFlagSet("up", flag.ContinueOnError)
+	for _, f := range sizingFlags {
+		f.Apply(set)
+	}
+	require.NoError(t, set.Parse(args))
+	return cli.NewContext(nil, set, nil)
+}
+
+func TestPlanDefaultRunner(t *testing.T) {
+	node := &preflight.Node{CPU: resource.MustParse("16"), Memory: resource.MustParse("64Gi"), Probed: true, DiskFree: resource.MustParse("500Gi")}
+	report := &preflight.Report{Node: node, Sandbox: "microvm"}
+
+	t.Run("first run takes the probe's sandbox and ignores the catalog's settings", func(t *testing.T) {
+		r, err := planDefaultRunner(sizingContext(t, "--agent", "claud", "--image", "x"), nil, &state.State{}, report)
+		require.NoError(t, err)
+		assert.Equal(t, "microvm", r.Sandbox)
+		assert.Empty(t, r.Agents, "agents come from the catalog, unvalidated flags are ignored")
+		assert.Empty(t, r.Image)
+	})
+
+	recorded := &state.State{Runners: []state.Runner{{
+		Name: bootstrap.DefaultRunnerName, Catalog: true, SandboxClass: "gvisor", WorkerCPU: "4", WorkerMemory: "8Gi",
+		InstanceCPU: "1", InstanceMemory: "3Gi", InstanceDisk: "30Gi", MaxInstances: 2, DiskBudget: "100Gi",
+	}}}
+
+	t.Run("a re-run keeps the recorded sandbox and sizes", func(t *testing.T) {
+		r, err := planDefaultRunner(sizingContext(t), nil, recorded, report)
+		require.NoError(t, err)
+		assert.Equal(t, "gvisor", r.Sandbox)
+		assert.Equal(t, "1", r.Plan.InstanceCPU.String())
+		assert.Equal(t, "3Gi", r.Plan.InstanceMemory.String())
+		assert.Equal(t, "30Gi", r.Plan.InstanceDisk.String())
+		assert.Equal(t, int32(2), r.Plan.MaxInstances)
+
+		r, err = planDefaultRunner(sizingContext(t, "--sandbox", "gvisor", "--memory", "2Gi", "--max-instances", "1"), nil, recorded, report)
+		require.NoError(t, err)
+		assert.Equal(t, "2Gi", r.Plan.InstanceMemory.String(), "flags win")
+		assert.Equal(t, int32(1), r.Plan.MaxInstances)
+	})
+
+	t.Run("refuses another sandbox", func(t *testing.T) {
+		_, err := planDefaultRunner(sizingContext(t, "--sandbox", "microvm"), nil, recorded, report)
+		assert.ErrorContains(t, err, "can't change to microvm")
+	})
+}
+
+func TestRecordDefaultRunner(t *testing.T) {
+	node := &preflight.Node{CPU: resource.MustParse("16"), Memory: resource.MustParse("64Gi"), Probed: true, DiskFree: resource.MustParse("500Gi")}
+	r, err := sizeRunner(sizingContext(t), &state.State{}, node, "gvisor", bootstrap.DefaultRunnerName, nil)
+	require.NoError(t, err)
+
+	// A re-run replaces the recorded plan.
+	st := &state.State{Runners: []state.Runner{{Name: bootstrap.DefaultRunnerName, Catalog: true, SandboxClass: "gvisor", MaxInstances: 9}}}
+	recordDefaultRunner(st, r)
+	require.Len(t, st.Runners, 1)
+	got := st.Runners[0]
+	assert.True(t, got.Catalog)
+	assert.Empty(t, got.ServiceID)
+	assert.Equal(t, "gvisor", got.SandboxClass)
+	assert.Equal(t, r.Plan.InstanceMemory.String(), got.InstanceMemory)
+	assert.Equal(t, r.Plan.MaxInstances, got.MaxInstances)
+	assert.NotEmpty(t, got.DiskBudget)
+}
+
+func TestPickProjectNeedsFlagWithoutTerminal(t *testing.T) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		t.Skip("stdin is a terminal")
+	}
+	_, err := pickProject(nil)
+	assert.ErrorContains(t, err, "--project")
 }
 
 func TestDevboxes(t *testing.T) {
