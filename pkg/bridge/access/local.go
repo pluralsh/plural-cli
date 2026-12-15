@@ -30,18 +30,36 @@ func NewLocalRepository(home string, credentials bridge.CredentialStore) *LocalR
 	return &LocalRepository{Dir: filepath.Join(home, ".plural"), Credentials: credentials}
 }
 
+func (r *LocalRepository) readRegistry() (State, error) {
+	contents, err := os.ReadFile(filepath.Join(r.Dir, accessRegistryName))
+	if err != nil {
+		return State{}, err
+	}
+	var state State
+	if err := yaml.Unmarshal(contents, &state); err != nil {
+		return State{}, err
+	}
+	return state, nil
+}
+
+// ReadActiveConsole reads only the saved profile metadata, without running
+// the legacy import or accessing the credential store.
+func (r *LocalRepository) ReadActiveConsole() (ConsoleProfile, bool) {
+	state, err := r.readRegistry()
+	if err != nil || state.ActiveConsoleID == "" {
+		return ConsoleProfile{}, false
+	}
+	return findConsole(state.ConsoleProfiles, state.ActiveConsoleID)
+}
+
 func (r *LocalRepository) Load(ctx context.Context) (State, error) {
 	if err := ctx.Err(); err != nil {
 		return State{}, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	contents, err := os.ReadFile(filepath.Join(r.Dir, accessRegistryName))
+	state, err := r.readRegistry()
 	if err == nil {
-		var state State
-		if err := yaml.Unmarshal(contents, &state); err != nil {
-			return State{}, err
-		}
 		state, changed, err := r.ensureLegacyConsole(ctx, state)
 		if err != nil {
 			return State{}, err
@@ -56,7 +74,7 @@ func (r *LocalRepository) Load(ctx context.Context) (State, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return State{}, err
 	}
-	state, err := r.importLegacy(ctx)
+	state, err = r.importLegacy(ctx)
 	if err != nil {
 		return State{}, err
 	}

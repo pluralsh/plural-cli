@@ -64,8 +64,11 @@ func New(ctx context.Context, loader welcomebridge.Loader, t theme.Theme) Model 
 }
 
 func (m Model) Init() tea.Cmd {
-	if !m.loading {
+	if m.loader == nil {
 		return nil
+	}
+	if !m.loading {
+		return m.loadSnapshot
 	}
 	return tea.Batch(m.spinner.Tick, m.loadSnapshot)
 }

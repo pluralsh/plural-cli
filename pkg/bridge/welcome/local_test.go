@@ -5,12 +5,51 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/pluralsh/plural-cli/pkg/bridge/access"
 	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/pkg/console"
 	"github.com/pluralsh/plural-cli/pkg/manifest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
+
+func TestLocalSourceReadsActiveConsoleWithoutMigratingCredentials(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	source := NewLocalSource("dev")
+	legacy := &console.Config{Url: "https://legacy.example.com", Token: "legacy-secret"}
+	if err := legacy.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.readConsole(); !got.Configured || got.URL != legacy.Url {
+		t.Fatalf("legacy console = %#v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".plural", "access.yml")); !os.IsNotExist(err) {
+		t.Fatalf("reading welcome metadata created a registry or stat failed: %v", err)
+	}
+
+	repo := access.NewLocalRepository(dir, nil)
+	state := access.State{
+		ConsoleProfiles: []access.ConsoleProfile{
+			{ID: "one", URL: "https://one.example.com"},
+			{ID: "two", URL: "https://two.example.com"},
+		},
+		ActiveConsoleID: "two",
+	}
+	if err := repo.Save(t.Context(), state); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.readConsole(); !got.Configured || got.URL != state.ConsoleProfiles[1].URL {
+		t.Fatalf("active console = %#v", got)
+	}
+	state.ActiveConsoleID = "missing"
+	if err := repo.Save(t.Context(), state); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.readConsole(); !got.Configured || got.URL != legacy.Url {
+		t.Fatalf("fallback console = %#v", got)
+	}
+}
 
 func TestLocalContextSourceReadsStateWithoutCredentials(t *testing.T) {
 	home := t.TempDir()

@@ -115,6 +115,20 @@ func TestServiceAccountPickerCreatesSessionAction(t *testing.T) {
 	}
 }
 
+func TestConsoleFormShowsPlaceholders(t *testing.T) {
+	model := loadedModel(t, &fakeManager{})
+	model, _ = model.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	for _, width := range []int{80, 120} {
+		view := normalizeGoldenView(model.View(width, 24))
+		assertGoldenDimensions(t, view, width, 24)
+		for _, placeholder := range []string{"Profile name", "https://console.example.com", "Console token"} {
+			if !strings.Contains(view, placeholder) {
+				t.Fatalf("missing %q at width %d:\n%s", placeholder, width, view)
+			}
+		}
+	}
+}
+
 func TestConsoleTokenIsMasked(t *testing.T) {
 	model := New(t.Context(), &fakeManager{}, theme.New(colorprofile.ASCII))
 	model.mode = modeConsoleForm

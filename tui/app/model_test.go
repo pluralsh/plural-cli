@@ -18,6 +18,19 @@ type welcomeLoaderFunc func(context.Context) (welcomebridge.Snapshot, error)
 
 func (f welcomeLoaderFunc) Load(ctx context.Context) (welcomebridge.Snapshot, error) { return f(ctx) }
 
+func TestViewTerminalColors(t *testing.T) {
+	plain := New(t.Context(), theme.New(colorprofile.ASCII), Dependencies{}).View()
+	if plain.ForegroundColor != nil || plain.BackgroundColor != nil {
+		t.Fatal("no-color mode must preserve the terminal's default colors")
+	}
+
+	palette := theme.New(colorprofile.TrueColor)
+	colored := New(t.Context(), palette, Dependencies{}).View()
+	if colored.ForegroundColor != palette.Colors.Text || colored.BackgroundColor != palette.Colors.Background {
+		t.Fatal("color mode must apply the theme's foreground and background")
+	}
+}
+
 func TestModelHandlesResizeAndQuit(t *testing.T) {
 	model := New(t.Context(), theme.New(colorprofile.ASCII), Dependencies{})
 	updated, cmd := model.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -112,10 +125,12 @@ func TestRunRejectsMissingTerminal(t *testing.T) {
 }
 
 func TestModelLoadsWelcomeSnapshot(t *testing.T) {
+	var console welcomebridge.ConsoleConnection
 	loader := welcomeLoaderFunc(func(context.Context) (welcomebridge.Snapshot, error) {
 		return welcomebridge.Snapshot{
 			Version: "v1.0.0",
 			App:     welcomebridge.AppProfile{Configured: true, Email: "dev@example.com"},
+			Console: console,
 		}, nil
 	})
 	model := New(t.Context(), theme.New(colorprofile.ASCII), Dependencies{Welcome: loader})
@@ -136,5 +151,20 @@ func TestModelLoadsWelcomeSnapshot(t *testing.T) {
 	loaded.width = 80
 	if got := loaded.View().Content; !strings.Contains(got, "dev@example.com") {
 		t.Fatalf("welcome view does not contain loaded identity:\n%s", got)
+	}
+
+	updated, _ = loaded.Update(navigation.NavigateMsg{Route: navigation.Access})
+	console = welcomebridge.ConsoleConnection{Configured: true, URL: "https://new.example.com"}
+	updated, cmd = updated.Update(navigation.NavigateMsg{Route: navigation.Welcome})
+	if cmd == nil {
+		t.Fatal("returning from Access did not refresh the welcome snapshot")
+	}
+	updated, _ = updated.Update(cmd())
+	if !strings.Contains(updated.View().Content, console.URL) {
+		t.Fatal("Welcome did not show the selected Console")
+	}
+	updated, _ = updated.Update(navigation.NavigateMsg{Route: navigation.Deployments})
+	if !strings.Contains(updated.View().Content, console.URL) {
+		t.Fatal("Deployments did not show the selected Console")
 	}
 }
