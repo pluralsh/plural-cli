@@ -136,6 +136,8 @@ type ConsoleProfile struct {
 	Name  string
 	URL   string
 	Actor string
+	// Explicit credentials saved in Access can share an ID with a CLI import.
+	ManagedByAccess bool `yaml:"managedByAccess,omitempty" json:"-"`
 }
 
 // AuthContext keeps persisted base identity separate from the effective
