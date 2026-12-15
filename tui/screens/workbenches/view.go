@@ -2,6 +2,7 @@ package workbenches
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,14 +56,14 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 	}
 	if m.mode == modeReview {
 		inner := max(1, width-4)
-		lines := []string{
+		header := []string{
 			"Job        " + value(m.detail.ID),
 			"Workbench  " + value(m.detail.WorkbenchName),
 			"",
 			m.theme.Muted.Render("Prompt"),
 		}
-		lines = append(lines, wrapLines(m.prompt.Value(), inner)...)
-		lines = append(lines, "", m.theme.Muted.Render("Queues a follow-up on the selected workbench job."))
+		footer := []string{"", m.theme.Muted.Render("Queues a follow-up on the selected workbench job.")}
+		lines := slices.Concat(header, wrapLines(m.prompt.Value(), inner), footer)
 		return page.Panel(m.theme, "Review follow-up", lines, width, 12, true), "enter queue · esc edit"
 	}
 	if m.mode == modeOperating {
@@ -71,8 +72,8 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 	if m.mode == modeResult {
 		if m.err != nil {
 			inner := max(1, width-4)
-			lines := []string{m.theme.Danger.Render("✗ Follow-up failed"), ""}
-			lines = append(lines, wrapLines(m.err.Error(), inner)...)
+			header := []string{m.theme.Danger.Render("✗ Follow-up failed"), ""}
+			lines := slices.Concat(header, wrapLines(m.err.Error(), inner))
 			return page.Panel(m.theme, "Result", lines, width, 12, true), "enter/esc back"
 		}
 		return page.Panel(m.theme, "Result", []string{
@@ -92,8 +93,7 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 	}
 	if m.err != nil {
 		inner := max(1, width-4)
-		lines := []string{"Unable to load workbench jobs"}
-		lines = append(lines, wrapLines(m.err.Error(), inner)...)
+		lines := slices.Concat([]string{"Unable to load workbench jobs"}, wrapLines(m.err.Error(), inner))
 		return page.Panel(m.theme, "Recent workbench jobs", lines, width, 14, true), "r retry · esc AI hub"
 	}
 	lines := []string{m.theme.Muted.Render("  WORKBENCH           STATUS       PROMPT")}
@@ -113,7 +113,7 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 
 func (m Model) detailLines(width int) []string {
 	inner := max(1, width-4)
-	lines := []string{
+	header := []string{
 		"Workbench  " + value(m.detail.WorkbenchName),
 		"Status     " + value(m.detail.Status),
 		"Job ID     " + value(m.detail.ID),
@@ -121,7 +121,7 @@ func (m Model) detailLines(width int) []string {
 		"",
 		m.theme.Muted.Render("Prompt"),
 	}
-	return append(lines, wrapLines(m.detail.Prompt, inner)...)
+	return slices.Concat(header, wrapLines(m.detail.Prompt, inner))
 }
 
 func windowed(lines []string, offset, panelH int) []string {

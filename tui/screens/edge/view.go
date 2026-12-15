@@ -2,6 +2,7 @@ package edge
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -233,13 +234,13 @@ func (m Model) deviceRow(width, index int, label string) string {
 
 func (m Model) viewRunning(width, height int, title, status, hint string) (string, string) {
 	panelH, logN := logPanelBudget(height, 4)
-	lines := []string{
+	header := []string{
 		m.spin.View() + " " + m.theme.Muted.Render(status),
 		"",
 		m.theme.Muted.Render(hint),
 		"",
 	}
-	lines = append(lines, m.opLogLines(logN, width)...)
+	lines := slices.Concat(header, m.opLogLines(logN, width))
 	return page.Panel(m.theme, title, lines, width, panelH, true), "↑/↓ · pgup/pgdn scroll · end follow"
 }
 

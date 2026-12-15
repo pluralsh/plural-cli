@@ -273,6 +273,10 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	return m.updateList(stroke)
+}
+
+func (m Model) updateList(stroke string) (Model, tea.Cmd) {
 	if stroke == "esc" {
 		return m, navigation.Navigate(navigation.AI)
 	}
