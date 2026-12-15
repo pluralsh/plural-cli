@@ -84,9 +84,13 @@ func DescribeService(service *consoleclient.ServiceDeploymentExtended) (string, 
 		}
 		w.Write(Level0, "Dry run:\t%v\n", dryRun)
 		w.Write(Level0, "Templated:\t%v\n", templated)
-		w.Write(Level0, "Git:\t\n")
-		w.Write(Level1, "Ref:\t%s\n", service.Git.Ref)
-		w.Write(Level1, "Folder:\t%s\n", service.Git.Folder)
+		if service.Git != nil {
+			w.Write(Level0, "Git:\t\n")
+			w.Write(Level1, "Ref:\t%s\n", service.Git.Ref)
+			w.Write(Level1, "Folder:\t%s\n", service.Git.Folder)
+		} else {
+			w.Write(Level0, "Git:\t%s\n", "<none>")
+		}
 		if service.Revision != nil {
 			w.Write(Level1, "Revision:\t\n")
 			w.Write(Level2, "Id:\t%s\n", service.Revision.ID)

@@ -2,6 +2,7 @@ package cd_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/test/mocks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli"
 )
 
@@ -95,6 +97,30 @@ Name:  test
 			}
 			if test.expectedResponse != "" {
 				assert.Equal(t, test.expectedResponse, out)
+			}
+		})
+	}
+}
+
+func TestDescribeCDClusterStructuredOutput(t *testing.T) {
+	cluster := &consoleclient.ClusterFragment{ID: "abc", Name: "test"}
+	expected, err := json.Marshal(cluster)
+	require.NoError(t, err)
+
+	for _, format := range []string{"json", "yaml"} {
+		t.Run(format, func(t *testing.T) {
+			client := mocks.NewConsoleClient(t)
+			client.On("GetCluster", mock.Anything, mock.Anything).Return(cluster, nil)
+			app := plural.CreateNewApp(&plural.Plural{
+				Plural: pluralclient.Plural{ConsoleClient: client},
+			})
+			args := []string{plural.ApplicationName, "cd", "clusters", "describe", "-o", format, "abc"}
+			out, err := captureStdout(app, args)
+			require.NoError(t, err)
+			if format == "json" {
+				assert.JSONEq(t, string(expected), out)
+			} else {
+				assert.YAMLEq(t, string(expected), out)
 			}
 		})
 	}

@@ -202,8 +202,10 @@ func (p *Plural) handleDescribeCluster(c *cli.Context) error {
 	switch output {
 	case "json":
 		utils.NewJsonPrinter(existing).PrettyPrint()
+		return nil
 	case "yaml":
 		utils.NewYAMLPrinter(existing).PrettyPrint()
+		return nil
 	}
 	desc, err := console.DescribeCluster(existing)
 	if err != nil {
