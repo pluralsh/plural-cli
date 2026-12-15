@@ -22,15 +22,18 @@ type fakeLoader struct {
 	detail   servicesbridge.Detail
 	err      error
 	listedID string
+	query    string
 	kicked   string
 	deleted  string
 }
 
-func (f *fakeLoader) ListClusters(context.Context, string) ([]servicesbridge.Cluster, error) {
+func (f *fakeLoader) ListClusters(_ context.Context, query string) ([]servicesbridge.Cluster, error) {
+	f.query = query
 	return f.clusters, f.err
 }
-func (f *fakeLoader) List(_ context.Context, clusterID string, _ *string, _ string) (servicesbridge.Page, error) {
+func (f *fakeLoader) List(_ context.Context, clusterID string, _ *string, query string) (servicesbridge.Page, error) {
 	f.listedID = clusterID
+	f.query = query
 	return f.page, f.err
 }
 func (f *fakeLoader) Get(context.Context, string) (servicesbridge.Detail, error) {
@@ -135,6 +138,47 @@ func TestNoConsoleNavigatesToAccess(t *testing.T) {
 	}
 	if msg := cmd(); msg != (navigation.NavigateMsg{Route: navigation.Access}) {
 		t.Fatalf("msg = %#v", msg)
+	}
+}
+
+func TestFilterPreservesTypedAndPastedText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode mode
+	}{
+		{"cluster picker", modeClusters},
+		{"service list", modeList},
+		{"clone destination", modeCloneCluster},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loader := &fakeLoader{}
+			model := loadClusters(t, New(t.Context(), loader, theme.New(colorprofile.ASCII)))
+			model.mode = tc.mode
+			model.pickingCloneDest = tc.mode == modeCloneCluster
+			model.formInput.SetValue("draft")
+
+			model, _ = model.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+			model, _ = model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+			model, _ = model.Update(tea.KeyReleaseMsg{Code: 'a'})
+			model, _ = model.Update(tea.PasteMsg{Content: "p"})
+			model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+			model, _ = model.Update(tea.KeyReleaseMsg{Code: 'i'})
+			if got := model.filterInput.Value(); got != "api" {
+				t.Fatalf("filter input = %q, want api", got)
+			}
+			if got := model.formInput.Value(); got != "draft" {
+				t.Fatalf("filter changed form input to %q", got)
+			}
+
+			model, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if cmd == nil {
+				t.Fatal("expected filter to reload the list")
+			}
+			model, _ = model.Update(cmd())
+			if model.mode != tc.mode || loader.query != "api" {
+				t.Fatalf("mode = %d, query = %q", model.mode, loader.query)
+			}
+		})
 	}
 }
 

@@ -356,16 +356,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.updateKey(msg)
 	}
+	var cmd tea.Cmd
 	switch m.mode {
-	case modeFilter, modeDeleteConfirm, modeTarball, modeCreate, modeEdit, modeClone, modeWorkbench:
-		var cmd tea.Cmd
+	case modeFilter:
+		m.filterInput, cmd = m.filterInput.Update(msg)
+	case modeDeleteConfirm, modeTarball, modeCreate, modeEdit, modeClone, modeWorkbench:
 		m.formInput, cmd = m.formInput.Update(msg)
-		if m.mode == modeFilter {
-			m.filterInput = m.formInput
-		}
-		return m, cmd
 	}
-	return m, nil
+	return m, cmd
 }
 
 func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
@@ -724,7 +722,6 @@ func (m Model) updateCloneCluster(action keyAction) (Model, tea.Cmd) {
 		m.filterInput.Placeholder = "filter destination clusters"
 		m.filterInput.SetValue(m.clusterFilter)
 		m.filterInput.Focus()
-		m.formInput = m.filterInput
 	}
 	return m, nil
 }
@@ -952,7 +949,6 @@ func (m Model) updateClusters(action keyAction) (Model, tea.Cmd) {
 		m.filterInput.Placeholder = "filter clusters"
 		m.filterInput.SetValue(m.clusterFilter)
 		m.filterInput.Focus()
-		m.formInput = m.filterInput
 	}
 	return m, nil
 }
@@ -987,7 +983,6 @@ func (m Model) updateList(action keyAction) (Model, tea.Cmd) {
 		m.filterInput.Placeholder = "filter services"
 		m.filterInput.SetValue(m.serviceFilter)
 		m.filterInput.Focus()
-		m.formInput = m.filterInput
 	case keyActionNextPage:
 		if !m.page.HasNext || m.page.EndCursor == "" {
 			return m, nil
