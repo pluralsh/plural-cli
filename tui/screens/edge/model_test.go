@@ -191,6 +191,9 @@ func TestFlashRequiresConfirm(t *testing.T) {
 		t.Fatalf("expected running, got %d", model.mode)
 	}
 	model = drainWork(t, model)
+	if model.mode != modeFlashResult || model.err != nil {
+		t.Fatalf("flash result: mode=%d err=%v", model.mode, model.err)
+	}
 	if loader.flash.Image != "kairos.img" || loader.flash.Device != "/dev/sdb" {
 		t.Fatalf("flash options = %#v", loader.flash)
 	}

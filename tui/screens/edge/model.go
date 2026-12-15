@@ -544,37 +544,39 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) updateHub(stroke string) (Model, tea.Cmd) {
+	switch stroke {
+	case "esc":
+		return m, navigation.Navigate(navigation.Welcome)
+	case "c":
+		if m.needsAuth {
+			return m, navigation.Navigate(navigation.Access)
+		}
+	case "up", "k":
+		if m.cursor > 0 {
+			m.cursor--
+		}
+	case "down", "j":
+		if m.cursor < len(hubItems())-1 {
+			m.cursor++
+		}
+	case "enter":
+		return m.openHubItem(m.cursor), nil
+	default:
+		for i, item := range hubItems() {
+			if stroke == item.number {
+				return m.openHubItem(i), nil
+			}
+		}
+	}
+	return m, nil
+}
+
 func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 	stroke := key.Keystroke()
 	switch m.mode {
 	case modeHub:
-		if stroke == "esc" {
-			return m, navigation.Navigate(navigation.Welcome)
-		}
-		if m.needsAuth && stroke == "c" {
-			return m, navigation.Navigate(navigation.Access)
-		}
-		switch stroke {
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-		case "down", "j":
-			if m.cursor < len(hubItems())-1 {
-				m.cursor++
-			}
-		case "enter":
-			return m.openHubItem(m.cursor), nil
-		case "1":
-			return m.startImage(), nil
-		case "2":
-			return m.startFlash(), nil
-		case "3":
-			return m.startBootstrap(), nil
-		case "4":
-			return m.startDownload(), nil
-		}
-		return m, nil
+		return m.updateHub(stroke)
 	case modeImageForm:
 		return m.updateForm(key, imageFields(), modeHub, modeImageReview)
 	case modeImageReview:

@@ -100,7 +100,7 @@ func TestJobDetailWrapsMultilinePrompt(t *testing.T) {
 	if jobAt < 0 || promptAt < 0 || headingAt < 0 {
 		t.Fatalf("detail missing fields:\n%s", got)
 	}
-	if !(jobAt < promptAt && promptAt < headingAt) {
+	if jobAt >= promptAt || promptAt >= headingAt {
 		t.Fatalf("expected Job ID, then wrapped prompt:\n%s", got)
 	}
 	if !strings.Contains(got, "2026-09-08 12:52 UTC") {
@@ -116,7 +116,7 @@ func TestListStillBrowsesJobs(t *testing.T) {
 	if !strings.Contains(got, "Recent workbench jobs") || !strings.Contains(got, "triage") {
 		t.Fatalf("list missing jobs:\n%s", got)
 	}
-	model, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	_, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("enter did not open detail")
 	}
