@@ -49,7 +49,9 @@ func (m Model) View() tea.View {
 	view := tea.NewView(content)
 	view.AltScreen = true
 	view.WindowTitle = windowTitle
-	view.BackgroundColor = m.theme.Colors.Background
-	view.ForegroundColor = m.theme.Colors.Text
+	if m.theme.Color {
+		view.BackgroundColor = m.theme.Colors.Background
+		view.ForegroundColor = m.theme.Colors.Text
+	}
 	return view
 }

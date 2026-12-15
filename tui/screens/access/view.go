@@ -24,7 +24,7 @@ func (m Model) View(width, height int) string {
 		body = page.Panel(m.theme, "Plural App device login", m.deviceLoginLines(), contentWidth, 9, true)
 		help = "esc cancel · ctrl+c cancel"
 	case modeConsoleForm:
-		body = page.Panel(m.theme, "Add Console connection", m.consoleFormLines(), contentWidth, 9, true)
+		body = page.Panel(m.theme, "Add Console connection", m.consoleFormLines(contentWidth-4), contentWidth, 9, true)
 		help = "enter next/save · esc cancel · token is stored securely"
 	case modeAccounts:
 		body = page.Panel(m.theme, "Choose acting identity", m.accountLines(), contentWidth, 10, true)
@@ -135,16 +135,19 @@ func (m Model) accountLines() []string {
 	return lines
 }
 
-func (m Model) consoleFormLines() []string {
+func (m Model) consoleFormLines(innerWidth int) []string {
 	labels := []string{"Name", "URL", "Token"}
 	lines := make([]string, 0, 2+len(m.form))
 	lines = append(lines, m.theme.Muted.Render("Console is optional; press esc to finish setup without it."), "")
-	for i := range m.form {
+	for i, input := range m.form {
 		marker := "  "
 		if i == m.formIndex {
 			marker = "› "
 		}
-		lines = append(lines, fmt.Sprintf("%s%-7s %s", marker, labels[i], m.form[i].View()))
+		prefix := fmt.Sprintf("%s%-7s ", marker, labels[i])
+		input.SetWidth(innerWidth - lipgloss.Width(prefix+input.Prompt) - 1)
+		input.SetCursor(input.Position())
+		lines = append(lines, prefix+input.View())
 	}
 	return lines
 }

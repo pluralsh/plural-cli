@@ -8,6 +8,7 @@ import (
 	"github.com/samber/lo"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/pluralsh/plural-cli/pkg/bridge/access"
 	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/pkg/console"
 	"github.com/pluralsh/plural-cli/pkg/manifest"
@@ -54,6 +55,9 @@ func (s LocalSource) readAppProfile() AppProfile {
 }
 
 func (s LocalSource) readConsole() ConsoleConnection {
+	if profile, ok := access.NewLocalRepository("", nil).ReadActiveConsole(); ok && profile.URL != "" {
+		return ConsoleConnection{Configured: true, URL: profile.URL}
+	}
 	conf := console.ReadConfig()
 	return ConsoleConnection{
 		Configured: conf.Url != "" || conf.Token != "",
