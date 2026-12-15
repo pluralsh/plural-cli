@@ -145,20 +145,24 @@ func (s *Service) AddConsoleProfile(ctx context.Context, name, rawURL, token str
 	if err != nil {
 		return ConsoleProfile{}, err
 	}
-	profile := ConsoleProfile{ID: stableID("console", name, normalized), Name: strings.TrimSpace(name), URL: normalized}
+	profile := ConsoleProfile{
+		ID:              stableID("console", name, normalized),
+		Name:            strings.TrimSpace(name),
+		URL:             normalized,
+		ManagedByAccess: true,
+	}
 	if profile.Name == "" {
 		profile.Name = "default"
 	}
 	if strings.TrimSpace(token) == "" {
 		return ConsoleProfile{}, errors.New("console token is required")
 	}
-	rollback, err := s.replaceCredential(ctx, profile.ID, token)
+	state, err := s.repository.Load(ctx)
 	if err != nil {
 		return ConsoleProfile{}, err
 	}
-	state, err := s.repository.Load(ctx)
+	rollback, err := s.replaceCredential(ctx, profile.ID, token)
 	if err != nil {
-		rollback()
 		return ConsoleProfile{}, err
 	}
 	state.ConsoleProfiles = upsertConsole(state.ConsoleProfiles, profile)
@@ -196,8 +200,7 @@ func (s *Service) ActivateConsole(ctx context.Context, id string) error {
 }
 
 // ActiveConsole resolves the active Console URL and token for API clients.
-// It prefers the Access registry, then falls back to legacy console.yml so
-// existing plural cd login sessions continue to work.
+// Imported default profiles follow token rotations from plural cd login.
 func (s *Service) ActiveConsole(ctx context.Context) (url, token string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", err
@@ -207,6 +210,11 @@ func (s *Service) ActiveConsole(ctx context.Context) (url, token string, err err
 		return "", "", err
 	}
 	if profile, ok := findConsole(state.ConsoleProfiles, state.ActiveConsoleID); ok && s.credentials != nil {
+		if !profile.ManagedByAccess && profile.ID == stableID("console", "default", profile.URL) {
+			if url, token, ok := readLegacyConsole(); ok && url == profile.URL {
+				return url, token, nil
+			}
+		}
 		token, err := s.credentials.Get(ctx, profile.ID)
 		if err == nil && strings.TrimSpace(token) != "" && strings.TrimSpace(profile.URL) != "" {
 			return profile.URL, token, nil

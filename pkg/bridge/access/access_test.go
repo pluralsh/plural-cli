@@ -141,6 +141,42 @@ func TestActiveConsolePrefersRegistryThenLegacy(t *testing.T) {
 	}
 }
 
+func TestActiveConsoleFollowsRotatedLoginForImportedProfile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	repo := NewLocalRepository(dir, &memoryCredentials{})
+	if err := os.MkdirAll(repo.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://console.example.com/gql"
+	writeLogin := func(url, token string) {
+		t.Helper()
+		data := "kind: Console\nspec:\n  url: " + url + "\n  token: " + token + "\n"
+		if err := os.WriteFile(filepath.Join(repo.Dir, "console.yml"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := NewService(repo, repo.Credentials, nil, nil)
+	check := func(want string) {
+		t.Helper()
+		url, token, err := service.ActiveConsole(t.Context())
+		if err != nil || url != endpoint || token != want {
+			t.Fatalf("unexpected Console endpoint or credential (error: %v)", err)
+		}
+	}
+	writeLogin(endpoint, "original")
+	check("original")
+	writeLogin(endpoint, "rotated")
+	check("rotated")
+	writeLogin("https://other.example.com/gql", "other")
+	check("original")
+	writeLogin(endpoint, "rotated")
+	if _, err := service.AddConsoleProfile(t.Context(), "default", endpoint, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	check("explicit")
+}
+
 func TestCompleteDeviceLoginSaveFailureRestoresExistingCredential(t *testing.T) {
 	profileID := stableID("app", "personal", "dev@example.com", "app.plural.sh")
 	repository := &memoryAccessRepository{
