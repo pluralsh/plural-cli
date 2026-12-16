@@ -293,7 +293,7 @@ func (m Model) operatorContext(width int) string {
 }
 
 func (m Model) viewGenerateDone(width, height int) (string, string) {
-	panelH, logN := logPanelBudget(height, 6)
+	panelH, logN := logPanelBudget(height, resultHeaderLines)
 	lines := []string{}
 	title, failure := "Generate complete", "Generate failed — scroll logs below, then esc to Plan"
 	if m.cloudBYOK() {
@@ -303,7 +303,7 @@ func (m Model) viewGenerateDone(width, height int) (string, string) {
 	case m.runErr != nil:
 		lines = append(lines,
 			m.theme.Danger.Render(failure),
-			m.theme.Danger.Render(truncate(m.runErr.Error(), max(20, width-4))),
+			m.theme.Muted.Render("The full error is at the end of the log. Use PgUp and PgDn to scroll."),
 			"",
 		)
 	case m.flow.DryRun:
@@ -329,7 +329,7 @@ func (m Model) viewGenerateDone(width, height int) (string, string) {
 		)
 	}
 	lines = append(lines, m.opLogExportHint(width))
-	lines = append(lines, m.opLogScrollHint(width))
+	lines = append(lines, m.opLogScrollHint(width, logN))
 	lines = append(lines, m.opLogLines(logN, width)...)
 	help := "↑/↓ scroll · e export · esc plan"
 	if m.runErr == nil && !m.flow.DryRun {
@@ -381,15 +381,15 @@ func (m Model) viewDeployCommit(width, height int) (string, string) {
 }
 
 func (m Model) viewDeployComplete(width, height int) (string, string) {
-	panelH, logN := logPanelBudget(height, 6)
+	panelH, logN := logPanelBudget(height, resultHeaderLines)
 	title := "Deploy complete"
 	lines := []string{}
 	switch {
 	case m.deployErr != nil:
 		title = "Deploy failed"
 		lines = append(lines,
-			m.theme.Danger.Render("Deploy failed — scroll logs below, then esc to retry"),
-			m.theme.Danger.Render(truncate(m.deployErr.Error(), max(20, width-4))),
+			m.theme.Danger.Render("Deployment stopped. Resources may already exist."),
+			m.theme.Muted.Render("The full error is at the end of the log. Use PgUp and PgDn to scroll."),
 			"",
 		)
 	case m.cloudBYOK():
@@ -406,7 +406,7 @@ func (m Model) viewDeployComplete(width, height int) (string, string) {
 		)
 	}
 	lines = append(lines, m.opLogExportHint(width))
-	lines = append(lines, m.opLogScrollHint(width))
+	lines = append(lines, m.opLogScrollHint(width, logN))
 	lines = append(lines, m.opLogLines(logN, width)...)
 	return page.Panel(m.theme, title, lines, width, panelH, true), "↑/↓ scroll · e export · esc back"
 }
@@ -1029,22 +1029,48 @@ func (m Model) providerLines(width int) []string {
 	return lines
 }
 
+// Three result lines, the export path and the scroll position.
+const resultHeaderLines = 5
+
+// Keep the full error outside the bounded streaming buffer. The runner can
+// return multiline diagnostics that were never written to stdout or stderr.
+func (m Model) opLogRows(width int) (rows []string, errorStart int) {
+	rows = wrapOpLog(m.opLog, width)
+	errorStart = len(rows)
+	var err error
+	switch m.mode {
+	case modeDone:
+		err = m.runErr
+	case modeComplete:
+		err = m.deployErr
+	}
+	if err != nil {
+		message := strings.ReplaceAll(ansi.Strip(err.Error()), "\r", "")
+		rows = append(rows, wrapOpLog(strings.Split(strings.TrimSpace(message), "\n"), width)...)
+	}
+	return rows, errorStart
+}
+
 func (m Model) opLogLines(limit, width int) []string {
 	if limit <= 0 {
 		limit = 12
 	}
-	if len(m.opLog) == 0 {
+	wrapped, errorStart := m.opLogRows(width)
+	if len(wrapped) == 0 {
 		return []string{m.theme.Muted.Render("Waiting for output…")}
 	}
-	wrapped := wrapOpLog(m.opLog, width)
 	start := m.opLogStart(limit, len(wrapped))
 	end := start + limit
 	if end > len(wrapped) {
 		end = len(wrapped)
 	}
 	out := make([]string, 0, end-start)
-	for _, line := range wrapped[start:end] {
-		out = append(out, m.theme.Muted.Render(line))
+	for i := start; i < end; i++ {
+		style := m.theme.Muted
+		if i >= errorStart {
+			style = m.theme.Danger
+		}
+		out = append(out, style.Render(wrapped[i]))
 	}
 	return out
 }
@@ -1091,15 +1117,11 @@ func (m Model) opLogStart(limit, total int) int {
 	return m.opLogY
 }
 
-func (m Model) opLogScrollHint(width int) string {
-	if len(m.opLog) == 0 {
+func (m Model) opLogScrollHint(width, limit int) string {
+	wrapped, _ := m.opLogRows(width)
+	if len(wrapped) == 0 {
 		return m.theme.Muted.Render("No log lines captured.")
 	}
-	limit := 12
-	if m.viewH > 0 {
-		_, limit = logPanelBudget(m.viewH, 5)
-	}
-	wrapped := wrapOpLog(m.opLog, width)
 	start := m.opLogStart(limit, len(wrapped))
 	end := min(len(wrapped), start+limit)
 	label := fmt.Sprintf("Logs  %d–%d / %d", start+1, end, len(wrapped))
@@ -1130,9 +1152,6 @@ func logPanelBudget(termHeight, chrome int) (panelHeight, logLines int) {
 	if chrome < 0 {
 		chrome = 0
 	}
-	logLines = panelHeight - 2 - chrome
-	if logLines < 12 {
-		logLines = 12
-	}
+	logLines = max(1, panelHeight-2-chrome)
 	return panelHeight, logLines
 }

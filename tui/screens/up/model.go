@@ -934,7 +934,11 @@ func (m *Model) handleOpLogScroll(action keyAction) bool {
 }
 
 func (m Model) opLogWindow() int {
-	_, n := logPanelBudget(m.viewH, 4)
+	chrome := 4
+	if m.mode == modeDone || m.mode == modeComplete {
+		chrome = resultHeaderLines
+	}
+	_, n := logPanelBudget(m.viewH, chrome)
 	return n
 }
 
@@ -942,8 +946,8 @@ func (m *Model) scrollOpLog(delta, window int) {
 	if window <= 0 {
 		window = 20
 	}
-	total := len(wrapOpLog(m.opLog, opLogContentWidth(m.viewW)))
-	maxStart := max(0, total-window)
+	rows, _ := m.opLogRows(opLogContentWidth(m.viewW))
+	maxStart := max(0, len(rows)-window)
 	if m.opLogFollow {
 		m.opLogY = maxStart
 	}

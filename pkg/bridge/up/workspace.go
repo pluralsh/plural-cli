@@ -92,8 +92,28 @@ func EnsureExistingWorkspace(dryRun bool) error {
 	if err := proj.Flush(); err != nil {
 		return err
 	}
-	if err := common.EnsureGitIgnore(); err != nil {
+	return ensureWorkspaceIgnore()
+}
+
+func ensureWorkspaceIgnore() error {
+	if !utils.Exists(common.GitIgnoreFile) {
+		return common.EnsureGitIgnore()
+	}
+	// Older and custom workspaces may predate the TUI's log exports.
+	return git.AppendGitIgnore(".", []string{common.UpLogPattern})
+}
+
+// A custom .gitignore may omit the Plural rules. A failed push can also
+// leave local files tracked, in which case adding ignore rules won't help.
+func checkWorkspaceFiles(root string) error {
+	files, err := git.GitRaw("-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "--",
+		"context.yaml", "temp/", common.UpLogPattern, ":(glob)**/.terraform/**", ":(glob)**/terraform.tfstate*")
+	if err != nil {
 		return err
+	}
+	if files != "" {
+		first, _, _ := strings.Cut(files, "\n")
+		return fmt.Errorf("cannot push workspace: Git would include local files such as %s\nCheck .gitignore and remove local files from the index and any unpushed commits before retrying", first)
 	}
 	return nil
 }

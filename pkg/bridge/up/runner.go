@@ -218,11 +218,14 @@ func (r LiveRunner) Deploy(ctx context.Context, in DeployInput, progress Progres
 				report("Skipping git commit (empty message)…")
 				return nil
 			}
-			report("Pushing git commit…")
 			root, err := git.Root()
 			if err != nil {
 				return err
 			}
+			if err := checkWorkspaceFiles(root); err != nil {
+				return err
+			}
+			report("Pushing git commit…")
 			return git.Sync(root, msg, false)
 		}
 		if in.Quotas != nil {
@@ -322,7 +325,11 @@ func FlushWorkspace(ctx context.Context, in FlushInput) error {
 	}
 	pm.AppDomain = strings.TrimSpace(in.AppDomain)
 	pm.AppDomainConfigured = true
-	return writeWorkspaceSilent(pm, in.Cloud, cluster, in.BucketPrefix, in.PluralDNS)
+	if err := writeWorkspaceSilent(pm, in.Cloud, cluster, in.BucketPrefix, in.PluralDNS); err != nil {
+		return err
+	}
+	// Match HandleInitWithProject before generation or Terraform can run.
+	return ensureWorkspaceIgnore()
 }
 
 func projectManifestFromSurvey(ctx context.Context, providerID string, values map[string]string, cloud bool, conf config.Config) (*manifest.ProjectManifest, error) {
