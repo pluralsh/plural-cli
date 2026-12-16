@@ -257,6 +257,10 @@ func (az *AzureProvider) Preflights() []*preflights.Preflight {
 	return nil
 }
 
+func (az *AzureProvider) QuotaPreflights() []*preflights.Preflight {
+	return []*preflights.Preflight{preflights.NewQuotaCheck("Azure", cloudFlag, az.checkQuotas)}
+}
+
 func (*AzureProvider) Permissions() (permissions.Checker, error) {
 	return permissions.NullChecker(), nil
 }

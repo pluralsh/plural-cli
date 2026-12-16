@@ -4,16 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"strings"
 	"time"
 
+	"github.com/AlecAivazis/survey/v2"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
 	"github.com/pluralsh/plural-cli/pkg/kubernetes"
-
+	"github.com/pluralsh/plural-cli/pkg/provider"
 	"github.com/pluralsh/plural-cli/pkg/utils"
 )
 
@@ -72,6 +75,13 @@ func (c *Context) Deploy(commit func() error) error {
 		return c.deployBYOK(commit)
 	}
 
+	if err := c.runQuotaPreflights(); err != nil {
+		return err
+	}
+	return c.deployInfrastructure(commit)
+}
+
+func (c *Context) deployInfrastructure(commit func() error) error {
 	if err := c.Provider.CreateBucket(); err != nil {
 		return err
 	}
@@ -151,6 +161,82 @@ func (c *Context) Deploy(commit func() error) error {
 	}
 
 	return c.Prune()
+}
+
+// MaxQuotaPreflightRetries is shared by the CLI and the interactive wizard.
+const MaxQuotaPreflightRetries = 5
+
+func (c *Context) quotaSkipReason() string {
+	switch {
+	case c.ignorePreflights:
+		return "Quota checks were disabled for this deployment."
+	case c.Provider.Name() == api.BYOK:
+		return "This deployment uses your existing Kubernetes cluster."
+	}
+	if c.Manifest != nil {
+		if priority, known := priorities[c.Manifest.Checkpoint]; known && priority >= priorities["init"] {
+			return "The management cluster has already been provisioned."
+		}
+	}
+	if utils.Exists("./terraform/mgmt/terraform.tfstate") {
+		return "Management Terraform state already exists. Resuming the deployment."
+	}
+	return ""
+}
+
+func (c *Context) runQuotaPreflights() error {
+	if reason := c.quotaSkipReason(); reason != "" {
+		if !c.ignorePreflights {
+			utils.Highlight("Skipping quota preflights: %s\n", reason)
+		}
+		return nil
+	}
+	provider.SetCloudFlag(c.Cloud)
+
+	preflights := c.Provider.QuotaPreflights()
+	if len(preflights) == 0 {
+		return nil
+	}
+
+	cloudName := c.Provider.Name()
+	run := func() error {
+		var failed error
+		for _, preflight := range preflights {
+			if err := preflight.Validate(); err != nil && failed == nil {
+				failed = err
+			}
+		}
+		return failed
+	}
+
+	if err := run(); err == nil {
+		return nil
+	}
+
+	var lastErr error
+	for attempt := 1; attempt <= MaxQuotaPreflightRetries; attempt++ {
+		utils.Highlight("\n%s quota limits must be raised before Terraform can safely proceed.\n", strings.ToUpper(cloudName))
+		if !confirmQuotaFix(fmt.Sprintf("Have the %s quota increases been approved and applied? Re-check quotas now?", strings.ToUpper(cloudName))) {
+			return fmt.Errorf("deployment cancelled because quota preflights failed")
+		}
+		lastErr = run()
+		if lastErr == nil {
+			utils.Success("Quota preflights are now satisfied\n")
+			return nil
+		}
+	}
+	return fmt.Errorf("quota preflights still failing after %d retries: %w", MaxQuotaPreflightRetries, lastErr)
+}
+
+func confirmQuotaFix(message string) bool {
+	if value, ok := os.LookupEnv("PLURAL_UP_AFFIRM_QUOTAS_FIXED"); ok {
+		return strings.EqualFold(value, "true") || value == "1"
+	}
+	result := true
+	if err := survey.AskOne(&survey.Confirm{Message: message, Default: true}, &result, survey.WithValidator(survey.Required)); err != nil {
+		return false
+	}
+	return result
 }
 
 func (c *Context) Destroy() error {

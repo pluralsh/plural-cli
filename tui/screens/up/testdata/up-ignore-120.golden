@@ -5,12 +5,12 @@
   │ Mode  Self-hosted                                                                                                │
   │       plural up                                                                                                  │
   │                                                                                                                  │
-  │ How should setup handle failed permission checks?                                                                │
-  │ Ignore lets you continue with a warning.                                                                         │
-  │ You still need valid credentials and a working Git setup.                                                        │
+  │ Check permissions now and cloud quotas before deployment?                                                        │
+  │ Ignore warns on permissions and skips quota checks.                                                              │
+  │ Credentials and Git are still required. BYOK has no cloud quotas.                                                │
   │                                                                                                                  │
-  │ › [x] r   Run checks  stop if permission checks fail (default)                                                   │
-  │   [ ] i   Ignore      warn and continue (--ignore-preflights)                                                    │
+  │ › [x] r   Run checks  require permissions and quotas (default)                                                   │
+  │   [ ] i   Ignore      skip quota checks (--ignore-preflights)                                                    │
   │                                                                                                                  │
   │                                                                                                                  │
   │                                                                                                                  │

@@ -59,6 +59,10 @@ func (t TestProvider) Preflights() []*preflights.Preflight {
 	return nil
 }
 
+func (t TestProvider) QuotaPreflights() []*preflights.Preflight {
+	return nil
+}
+
 func (t TestProvider) Permissions() (permissions.Checker, error) {
 	return permissions.NullChecker(), nil
 }
