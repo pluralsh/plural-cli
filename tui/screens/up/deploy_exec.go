@@ -165,14 +165,12 @@ func runStreamCmd(ctx context.Context, runner upbridge.Runner, in upbridge.RunIn
 		w := &lineWriter{ch: lines}
 		in.Output = w
 		var steps []string
-		var importID string
 		res, err := runner.Run(ctx, in, func(step string) {
 			steps = append(steps, step)
 			_, _ = io.WriteString(w, "→ "+step+"\n")
 		})
-		importID = res.ImportClusterID
 		w.Close()
 		close(lines)
-		return runDoneMsg{err: err, steps: steps, importClusterID: importID}
+		return runDoneMsg{err: err, steps: steps, result: res}
 	}
 }

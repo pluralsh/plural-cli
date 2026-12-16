@@ -208,19 +208,27 @@ func (m Model) viewFlashDevices(width int) (string, string) {
 	if len(m.devices) == 0 && m.deviceErr == nil {
 		lines = append(lines, m.theme.Muted.Render("No USB disks found. Plug in a stick and press r."), "")
 	}
-	for i, device := range m.devices {
+	count := m.flashDeviceCount()
+	start, end := page.Window(m.deviceCursor, count, m.devicePageSize())
+	for i := start; i < end; i++ {
+		if i == len(m.devices) {
+			lines = append(lines, m.deviceRow(width, i, "Enter path…"))
+			continue
+		}
+		device := m.devices[i]
 		label := device.Label()
 		if device.NeedsRoot {
 			label += "  · needs root"
 		}
 		lines = append(lines, m.deviceRow(width, i, label))
 	}
-	lines = append(lines, m.deviceRow(width, len(m.devices), "Enter path…"))
-	height := min(14, 6+m.flashDeviceCount())
-	if height < 10 {
-		height = 10
+	title := "Storage device"
+	help := "↑/↓ select · enter · 1-9 · r refresh · esc back"
+	if count > m.devicePageSize() {
+		title += fmt.Sprintf(" · %d of %d", m.deviceCursor+1, count)
+		help = "↑/↓ or wheel · PgUp/PgDn · Home/End · enter · r refresh · esc back"
 	}
-	return page.Panel(m.theme, "Storage device", lines, width, height, true), "↑/↓ select · enter · 1-9 · r refresh · esc back"
+	return page.Panel(m.theme, title, lines, width, max(10, len(lines)+2), true), help
 }
 
 func (m Model) deviceRow(width, index int, label string) string {

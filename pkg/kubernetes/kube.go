@@ -106,7 +106,7 @@ func Kubernetes() (Kube, error) {
 		return nil, err
 	}
 
-	return buildKubeFromConfig(conf)
+	return BuildKubeFromConfig(conf)
 }
 
 func buildConfigFromFlags(context, kubeconfigPath string) (*rest.Config, error) {
@@ -115,7 +115,8 @@ func buildConfigFromFlags(context, kubeconfigPath string) (*rest.Config, error) 
 		&clientcmd.ConfigOverrides{CurrentContext: context}).ClientConfig()
 }
 
-func buildKubeFromConfig(config *rest.Config) (Kube, error) {
+// BuildKubeFromConfig binds the client to an explicitly selected cluster.
+func BuildKubeFromConfig(config *rest.Config) (Kube, error) {
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return nil, err

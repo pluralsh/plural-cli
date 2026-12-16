@@ -55,10 +55,63 @@ func drainQuotas(t *testing.T, m Model, cmd tea.Cmd) Model {
 	return m
 }
 
+func confirmDeployment(t *testing.T, m Model) (Model, tea.Cmd) {
+	t.Helper()
+	m, cmd := quotaKey(m, tea.KeyEnter)
+	if m.mode != modeAffirmDeploy || cmd != nil || m.quota.pending != nil {
+		t.Fatalf("expected confirmation before quotas, got %d", m.mode)
+	}
+	return quotaKey(m, tea.KeyEnter)
+}
+
 func quotaGolden(t *testing.T) Model {
 	t.Helper()
-	m, cmd := quotaKey(quotaModel(t), tea.KeyEnter)
+	m, cmd := confirmDeployment(t, quotaModel(t))
 	return drainQuotas(t, m, cmd)
+}
+
+func TestNewAWSRepoGeneratesBeforeConfirmationAndQuotas(t *testing.T) {
+	m := testModelOutsideGit(t, fakeProber{})
+	m.domainLoader = func() domainMsg { return domainMsg{skip: true} }
+	m = startupKey(t, chooseMode(t, m, 's'), 'r')
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	m = drainProbe(t, m, cmd)
+	m.formInput.SetValue("demo")
+	m, _ = quotaKey(m, tea.KeyEnter)
+	m, _ = quotaKey(m, tea.KeyEnter)
+	m = finishToSelected(t, m)
+	runner := m.runner.(*stubRunner)
+	if m.scmRepo != "demo-repo" || len(runner.calls) != 0 || !strings.Contains(m.View(80, 24), "download bootstrap") {
+		t.Fatalf("expected a generation plan for the new repo:\n%s", m.View(80, 24))
+	}
+	m.quota.check = quotaModel(t).quota.check
+	m, cmd = quotaKey(m, tea.KeyEnter)
+	if m.mode != modeRunning || cmd == nil {
+		t.Fatal("Plan did not start generation")
+	}
+	m, _ = quotaKey(m, tea.KeyEnter)
+	if m.mode != modeRunning {
+		t.Fatal("Enter bypassed an in-progress generation")
+	}
+	m = drainRun(t, m, cmd)
+	if m.mode != modeDone || len(runner.calls) != 1 || len(runner.deploys) != 0 || m.quota.pending != nil {
+		t.Fatal("expected to stop for file review after generation")
+	}
+	m, cmd = confirmDeployment(t, m)
+	m = drainQuotas(t, m, cmd)
+	if m.mode != modeQuotaReview || len(runner.calls) != 1 || len(runner.deploys) != 0 {
+		t.Fatal("expected quota review without regenerating or deploying")
+	}
+}
+
+func TestCloudGoesDirectlyFromGeneratedFilesToQuotas(t *testing.T) {
+	m := quotaModel(t)
+	m.flow.Cloud = true
+	m, cmd := quotaKey(m, tea.KeyEnter)
+	m = drainQuotas(t, m, cmd)
+	if m.mode != modeQuotaReview || len(m.runner.(*stubRunner).deploys) != 0 {
+		t.Fatal("cloud should skip the self-hosted prompt and still review quotas")
+	}
 }
 
 func TestQuotaReviewBlockedThenRechecked(t *testing.T) {
@@ -109,13 +162,13 @@ func TestQuotaReviewBlockedThenRechecked(t *testing.T) {
 }
 
 func TestQuotaCancelAndLateReply(t *testing.T) {
-	m, _ := quotaKey(quotaModel(t), tea.KeyEnter)
+	m, _ := confirmDeployment(t, quotaModel(t))
 	old := m.quota.pending
 	m, _ = quotaKey(m, tea.KeyEsc)
 	if m.mode != modeDone || old.Err() == nil {
 		t.Fatal("cancel did not return to generated files")
 	}
-	m, cmd := quotaKey(m, tea.KeyEnter)
+	m, cmd := confirmDeployment(t, m)
 	m, _ = m.Update(quotaMsg{ctx: old, review: &pkgup.QuotaReview{Skipped: "stale"}})
 	if m.mode != modeQuotaCheck {
 		t.Fatal("stale quota response was applied")
@@ -147,7 +200,7 @@ func TestQuotaReviewFailureLimit(t *testing.T) {
 	m.quota.check = func(context.Context, bool) (*pkgup.QuotaReview, error) {
 		return nil, errors.New("sensitive provider details")
 	}
-	m, cmd := quotaKey(m, tea.KeyEnter)
+	m, cmd := confirmDeployment(t, m)
 	for n := 0; n <= pkgup.MaxQuotaPreflightRetries; n++ {
 		m = drainQuotas(t, m, cmd)
 		view := m.View(80, 24)
@@ -177,7 +230,11 @@ func TestQuotaReviewSkipsIneligibleFlows(t *testing.T) {
 			m.runErr = errors.New("generate failed")
 			expected = modeDone
 		}
-		m, _ = quotaKey(m, tea.KeyEnter)
+		if expected == modeDeploying {
+			m, _ = confirmDeployment(t, m)
+		} else {
+			m, _ = quotaKey(m, tea.KeyEnter)
+		}
 		if m.mode != expected {
 			t.Errorf("%s reached mode %d", which, m.mode)
 		}

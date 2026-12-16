@@ -106,6 +106,10 @@ func (t *authedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func NewConsoleClient(token, url string) (ConsoleClient, error) {
+	return newConsoleClient(token, url), nil
+}
+
+func newConsoleClient(token, url string) *consoleClient {
 	httpClient := http.Client{
 		Transport: &authedTransport{
 			token:   token,
@@ -119,7 +123,7 @@ func NewConsoleClient(token, url string) (ConsoleClient, error) {
 		token:  token,
 		client: consoleclient.NewClient(&httpClient, NormalizeUrl(url), nil, clierrors.ConsoleGraphQLInterceptor, consoleclient.PersistedQueryInterceptor),
 		ctx:    context.Background(),
-	}, nil
+	}
 }
 
 func NormalizeExtUrl(url string) string {

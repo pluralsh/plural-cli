@@ -1,11 +1,46 @@
 package up
 
 import (
+	"errors"
+	"flag"
 	"path/filepath"
 	"testing"
 
+	"github.com/urfave/cli"
+
+	"github.com/pluralsh/plural-cli/pkg/console"
 	"github.com/pluralsh/plural-cli/pkg/manifest"
 )
+
+type operatorConsole struct {
+	console.ConsoleClient
+	calls int
+	err   error
+}
+
+func (c *operatorConsole) GetDeployToken(id, handle *string) (string, error) {
+	c.calls++
+	if id == nil || *id != "mgmt-id" || handle != nil {
+		return "", errors.New("unexpected management cluster")
+	}
+	return "", c.err
+}
+
+func TestCloudBYOKDryRunDoesNotStartInstallation(t *testing.T) {
+	flags := flag.NewFlagSet("up", flag.ContinueOnError)
+	dry := flags.Bool("dry-run", true, "")
+	ctx := cli.NewContext(cli.NewApp(), flags, nil)
+	mock := &operatorConsole{err: errors.New("token unavailable")}
+	p := &Plural{}
+	p.ConsoleClient = mock
+	if err := p.cloudBYOK(ctx, "mgmt-id"); err != nil || mock.calls != 0 {
+		t.Fatalf("dry run requested deployment credentials: calls=%d, err=%v", mock.calls, err)
+	}
+	*dry = false
+	if err := p.cloudBYOK(ctx, "mgmt-id"); !errors.Is(err, mock.err) || mock.calls != 1 {
+		t.Fatalf("expected a single installation attempt: calls=%d, err=%v", mock.calls, err)
+	}
+}
 
 func TestAppDomainAlreadyConfigured(t *testing.T) {
 	tests := []struct {

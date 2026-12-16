@@ -55,6 +55,7 @@ type Model struct {
 	needsAuth    bool
 	request      uint64
 	page         workbenchesbridge.Page
+	pager        page.Pager
 	cursor       int
 	filter       string
 	filterInput  textinput.Model
@@ -86,12 +87,18 @@ func New(ctx context.Context, loader workbenchesbridge.Loader, t theme.Theme) Mo
 
 func (m Model) Init() tea.Cmd { return func() tea.Msg { return initMsg{} } }
 
+func (m Model) MouseEnabled() bool {
+	return m.mode == modeList && !m.loading && m.err == nil && len(m.page.Items) > 1
+}
+
 func (m *Model) beginList() tea.Cmd {
 	m.loading = true
+	m.err = nil
+	after := m.pager.After()
 	m.request++
 	request, loader, ctx, query := m.request, m.loader, m.ctx, m.filter
 	return func() tea.Msg {
-		page, err := loader.List(ctx, nil, query)
+		page, err := loader.List(ctx, after, query)
 		return listedMsg{page: page, err: err, request: request}
 	}
 }
@@ -180,6 +187,11 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.viewW, m.viewH = msg.Width, msg.Height
 		return m, nil
+	case tea.MouseWheelMsg:
+		if m.MouseEnabled() {
+			m.cursor = page.Scroll(m.cursor, len(m.page.Items), page.WheelDelta(msg))
+		}
+		return m, nil
 	case tea.KeyPressMsg:
 		return m.updateKey(msg)
 	}
@@ -207,6 +219,8 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 		case "enter":
 			m.filter = strings.TrimSpace(m.filterInput.Value())
 			m.filterInput.Blur()
+			m.mode = modeList
+			m.pager, m.cursor, m.page = page.Pager{}, 0, workbenchesbridge.Page{}
 			return m, m.beginList()
 		}
 		var cmd tea.Cmd
@@ -286,7 +300,18 @@ func (m Model) updateList(stroke string) (Model, tea.Cmd) {
 	if m.needsAuth && stroke == "c" {
 		return m, navigation.Navigate(navigation.Access)
 	}
+	if m.pager.Move(stroke, m.page.HasNext, m.page.EndCursor) {
+		m.cursor, m.page = 0, workbenchesbridge.Page{}
+		return m, m.beginList()
+	}
+	if m.err != nil && stroke != "r" && stroke != "/" {
+		return m, nil
+	}
 	switch stroke {
+	case "home":
+		m.cursor = 0
+	case "end":
+		m.cursor = max(0, len(m.page.Items)-1)
 	case "up", "k":
 		m.cursor = clamp(m.cursor-1, len(m.page.Items))
 	case "down", "j":

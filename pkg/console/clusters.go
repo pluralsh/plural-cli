@@ -51,7 +51,7 @@ func (c *consoleClient) AgentUrl(id string) (string, error) {
 		return "", err
 	}
 
-	if res == nil {
+	if res == nil || res.Cluster == nil {
 		return "", fmt.Errorf("cluster not found")
 	}
 
@@ -64,7 +64,7 @@ func (c *consoleClient) GetDeployToken(clusterId, clusterName *string) (string, 
 		return "", err
 	}
 
-	if res == nil {
+	if res == nil || res.Cluster == nil {
 		return "", fmt.Errorf("cluster not found")
 	}
 

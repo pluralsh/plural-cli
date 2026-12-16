@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	upbridge "github.com/pluralsh/plural-cli/pkg/bridge/up"
+	"github.com/pluralsh/plural-cli/pkg/console"
 	"github.com/pluralsh/plural-cli/pkg/provider"
 	"github.com/pluralsh/plural-cli/tui/navigation"
 	"github.com/pluralsh/plural-cli/tui/theme"
@@ -81,7 +82,7 @@ func testModel(t *testing.T) Model {
 		return upbridge.PluralDomain(sub), nil
 	}
 	model.hasWorkspace = func() bool { return false }
-	model.ensureWorkspace = func() error { return nil }
+	model.ensureWorkspace = func(bool) error { return nil }
 	model.persistAppDomain = func(string) error { return nil }
 	model.exportDir = t.TempDir()
 	return model
@@ -130,6 +131,9 @@ func (s *stubRunner) Run(_ context.Context, in upbridge.RunInput, progress upbri
 	res := upbridge.RunResult{}
 	if in.Generate.Cloud {
 		res.ImportClusterID = "mgmt-test-id"
+		if in.Flush.ProviderID == "byok" && !in.DryRun {
+			res.Operator = &upbridge.OperatorTarget{Path: in.Flush.Values["kubeconfig"], Context: "reviewed-context"}
+		}
 	}
 	return res, s.err
 }
@@ -285,9 +289,6 @@ func finishToSelected(t *testing.T, model Model) Model {
 	if model.mode == modeAppDomain {
 		model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	}
-	if model.mode == modeAffirmDeploy {
-		model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	}
 	if model.mode != modeSelected {
 		t.Fatalf("expected selected, got %d err=%v", model.mode, model.err)
 	}
@@ -353,10 +354,6 @@ func TestSelfHostedProviderFormFlow(t *testing.T) {
 		t.Fatalf("plan missing creds:\n%s", view)
 	}
 
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if model.mode != modeAffirmDeploy {
-		t.Fatalf("esc to deploy affirm = %d", model.mode)
-	}
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if model.mode != modeAppDomain {
 		t.Fatalf("esc to domain = %d", model.mode)
@@ -561,7 +558,7 @@ func TestCloudSkipsDeployAffirm(t *testing.T) {
 	if !strings.Contains(view, "demo-cloud") || !strings.Contains(view, "plural up --cloud") {
 		t.Fatalf("plan:\n%s", view)
 	}
-	// Esc from plan goes to domain (cloud skipped Affirm)
+	// Esc from Plan goes back to the domain screen.
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if model.mode != modeAppDomain {
 		t.Fatalf("esc from cloud plan = %d", model.mode)
@@ -582,6 +579,10 @@ func TestDryRunGoesToProvider(t *testing.T) {
 
 func TestDryRunSkipsDomainAffirmAndStopsAfterGenerate(t *testing.T) {
 	model := testModel(t)
+	model.registerDomain = func(string) (string, error) {
+		t.Fatal("dry run must not register DNS")
+		return "", nil
+	}
 	model = chooseMode(t, model, 'd')
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
@@ -614,6 +615,89 @@ func TestDryRunSkipsDomainAffirmAndStopsAfterGenerate(t *testing.T) {
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if model.mode != modeDone || len(runner.deploys) != 0 {
 		t.Fatalf("dry-run must not deploy: mode=%d deploys=%d", model.mode, len(runner.deploys))
+	}
+}
+
+func TestCloudBYOKOperatorConsentAndErrors(t *testing.T) {
+	m := testModel(t)
+	m.flow = upbridge.Flow{Cloud: true}
+	m.provider = upbridge.Provider{ID: "byok"}
+	m.formValues = map[string]string{"cluster": "demo", "kubeconfig": "/local/kubeconfig"}
+	m.mode = modeSelected
+	m.exportDir = t.TempDir()
+	runner := m.runner.(*stubRunner)
+	m, cmd := quotaKey(m, tea.KeyEnter)
+	m = drainRun(t, m, cmd)
+	view := m.View(80, 24)
+	if !strings.Contains(view, "reviewed-context") || !strings.Contains(view, "install the deployment operator") || len(runner.deploys) != 0 {
+		t.Fatal(view)
+	}
+	runner.deployErr = console.ErrOperatorExists
+	m, _ = quotaKey(m, tea.KeyEnter)
+	m = drainDeploy(t, m)
+	if m.mode != modeAffirmDeploy || m.cursor != 1 || len(runner.deploys) != 1 || runner.deploys[0].ReplaceOperator {
+		t.Fatal(m.View(80, 24))
+	}
+	if !strings.Contains(m.View(80, 24), "Replace deployment operator?") {
+		t.Fatal(m.View(80, 24))
+	}
+	m, _ = quotaKey(m, tea.KeyEnter)
+	if m.mode != modeDone || len(runner.deploys) != 1 {
+		t.Fatal("default choice must keep the existing operator")
+	}
+	m, _ = quotaKey(m, tea.KeyEnter)
+	m = drainDeploy(t, m)
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	runner.deployErr = fmt.Errorf("installation denied")
+	m = drainDeploy(t, m)
+	view = m.View(80, 24)
+	if len(runner.deploys) != 3 || !runner.deploys[2].ReplaceOperator || runner.deploys[2].Operator != m.operator || runner.deploys[2].ImportClusterID != "mgmt-test-id" {
+		t.Fatal("the confirmed replacement must use the reviewed target")
+	}
+	if !strings.Contains(view, "installation denied") || strings.Contains(view, "operator installed") {
+		t.Fatal(view)
+	}
+	m, _ = quotaKey(m, tea.KeyEsc)
+	m, _ = quotaKey(m, tea.KeyEnter)
+	runner.deployErr = nil
+	m = drainDeploy(t, m)
+	view = m.View(80, 24)
+	if runner.deploys[3].ReplaceOperator || !strings.Contains(view, "Deployment operator installed") || !strings.Contains(view, "plrl-deploy-operator/stacks") {
+		t.Fatal(view)
+	}
+}
+
+func TestExistingCloudBYOKRequiresLocalConfigUnlessDryRun(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		m := testModel(t)
+		m.flow = upbridge.Flow{Cloud: true, DryRun: dry}
+		m.loadWorkspace = func() (upbridge.ExistingWorkspace, error) {
+			return upbridge.ExistingWorkspace{ProviderID: "byok", Cluster: "demo", AppDomainConfigured: true}, nil
+		}
+		m.ensureWorkspace = func(dryRun bool) error {
+			if dryRun != dry {
+				t.Fatal("lost dry-run flag when checking workspace DNS")
+			}
+			return nil
+		}
+		m, _ = m.beginAlreadyInit()
+		m, _ = quotaKey(m, tea.KeyEnter)
+		m, _ = m.Update(m.ensureInitCmd()())
+		if !dry {
+			if m.mode != modeProviderForm || m.currentFieldKey() != "kubeconfig" {
+				t.Fatal(m.View(80, 24))
+			}
+			continue
+		}
+		if m.mode != modeSelected {
+			t.Fatal(m.View(80, 24))
+		}
+		m, cmd := quotaKey(m, tea.KeyEnter)
+		m = drainRun(t, m, cmd)
+		m, cmd = quotaKey(m, tea.KeyEnter)
+		if cmd != nil || m.mode != modeDone || m.operator != nil || len(m.runner.(*stubRunner).deploys) > 0 {
+			t.Fatal("Cloud BYOK dry run must stop before installation")
+		}
 	}
 }
 
@@ -748,6 +832,10 @@ func TestDeployAfterGenerate(t *testing.T) {
 		t.Fatalf("after generate = %d", model.mode)
 	}
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if model.mode != modeAffirmDeploy || len(runner.deploys) != 0 {
+		t.Fatalf("expected post-generation confirmation before deploy, got %d", model.mode)
+	}
+	model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if model.mode != modeDeploying {
 		t.Fatalf("expected deploying (commit is mid-Deploy), got %d", model.mode)
 	}
@@ -775,7 +863,8 @@ func TestDeployErrorShowsComplete(t *testing.T) {
 	model.runner = &stubRunner{deployErr: context.DeadlineExceeded}
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = drainRun(t, model, nil)
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // start deploy
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // review deployment
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // confirm deployment
 	model = drainDeploy(t, model)
 	if model.mode != modeComplete || model.deployErr == nil {
 		t.Fatalf("expected deploy failure, mode=%d err=%v", model.mode, model.deployErr)
@@ -848,9 +937,19 @@ func TestDoneKeepsLogsUntilContinue(t *testing.T) {
 	if model.mode != modeDone {
 		t.Fatalf("scroll left mode=%d", model.mode)
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if model.mode != modeDeploying {
-		t.Fatalf("enter should start deploy, mode=%d", model.mode)
+	for _, key := range []tea.KeyPressMsg{{Code: 'n', Text: "n"}, {Code: tea.KeyEsc}} {
+		model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if model.mode != modeAffirmDeploy || !strings.Contains(model.View(80, 24), "Confirm deployment") {
+			t.Fatalf("expected confirmation after generation:\n%s", model.View(80, 24))
+		}
+		model, _ = model.Update(key)
+		if model.mode != modeDone || !strings.Contains(model.View(80, 24), "alpha-log") {
+			t.Fatalf("declining lost generation logs:\n%s", model.View(80, 24))
+		}
+	}
+	runner := model.runner.(*stubRunner)
+	if len(runner.calls) != 1 || len(runner.deploys) != 0 {
+		t.Fatal("declining should neither regenerate nor deploy")
 	}
 }
 
@@ -961,10 +1060,6 @@ func TestAlreadyInitializedSkipsProvider(t *testing.T) {
 		t.Fatalf("expected app domain after ensure, got %d", model.mode)
 	}
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if model.mode != modeAffirmDeploy {
-		t.Fatalf("expected deploy affirm, got %d", model.mode)
-	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if model.mode != modeSelected {
 		t.Fatalf("expected plan, got %d", model.mode)
 	}
@@ -1001,8 +1096,12 @@ func TestAlreadyInitializedSkipsAppDomain(t *testing.T) {
 	}
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = model.Update(ensureInitMsg{})
-	if model.mode != modeAffirmDeploy {
-		t.Fatalf("expected deploy affirm after skipping domain, got %d appDomain=%q", model.mode, model.appDomain)
+	if model.mode != modeSelected {
+		t.Fatalf("expected plan after skipping domain, got %d appDomain=%q", model.mode, model.appDomain)
+	}
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if model.mode != modeAlreadyInit {
+		t.Fatalf("back from plan should skip the saved domain, got %d", model.mode)
 	}
 	if model.appDomain != "apps.example.com" {
 		t.Fatalf("appDomain = %q", model.appDomain)
@@ -1042,8 +1141,8 @@ func TestAlreadyInitPersistsAppDomainOnConfirm(t *testing.T) {
 	if !model.appDomainConfigured {
 		t.Fatal("expected appDomainConfigured")
 	}
-	if model.mode != modeAffirmDeploy {
-		t.Fatalf("mode = %d", model.mode)
+	if model.mode != modeSelected {
+		t.Fatalf("expected plan after saving domain, got %d", model.mode)
 	}
 }
 

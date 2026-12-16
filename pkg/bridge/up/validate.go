@@ -50,7 +50,7 @@ func (f Flow) ProviderFields(fields []FormField) []FormField {
 
 // validateKubeconfig checks the same path the workspace writer will read.
 func validateKubeconfig(path string) error {
-	file, err := expandPath(strings.TrimSpace(path))
+	file, err := KubeconfigPath(strings.TrimSpace(path))
 	if err != nil {
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 	edgebridge "github.com/pluralsh/plural-cli/pkg/bridge/edge"
 	pkgedge "github.com/pluralsh/plural-cli/pkg/edge"
 	"github.com/pluralsh/plural-cli/tui/components/oplog"
+	"github.com/pluralsh/plural-cli/tui/components/page"
 	pluralspinner "github.com/pluralsh/plural-cli/tui/components/spinner"
 	"github.com/pluralsh/plural-cli/tui/navigation"
 	"github.com/pluralsh/plural-cli/tui/theme"
@@ -522,6 +523,11 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			cmds = append(cmds, listenFlashProgress(m.progressCh))
 		}
 		return m, tea.Batch(cmds...)
+	case tea.MouseWheelMsg:
+		if m.mode == modeFlashDevices {
+			m.deviceCursor = page.Scroll(m.deviceCursor, m.flashDeviceCount(), page.WheelDelta(msg))
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.viewH = msg.Height
 		m.viewW = msg.Width
@@ -721,6 +727,16 @@ func (m Model) flashDeviceCount() int {
 	return len(m.devices) + 1
 }
 
+func (m Model) MouseEnabled() bool { return m.mode == modeFlashDevices }
+
+func (m Model) devicePageSize() int {
+	// Reserve rows for the instructions and optional device scan error.
+	if m.deviceErr != nil {
+		return 8
+	}
+	return 10
+}
+
 func (m Model) updateFlashDevices(key tea.KeyPressMsg) (Model, tea.Cmd) {
 	stroke := key.Keystroke()
 	n := m.flashDeviceCount()
@@ -742,6 +758,14 @@ func (m Model) updateFlashDevices(key tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.deviceCursor++
 		}
 		return m, nil
+	case "pgup":
+		m.deviceCursor = page.Scroll(m.deviceCursor, n, -m.devicePageSize())
+	case "pgdown":
+		m.deviceCursor = page.Scroll(m.deviceCursor, n, m.devicePageSize())
+	case "home":
+		m.deviceCursor = 0
+	case "end":
+		m.deviceCursor = n - 1
 	case "r":
 		return m.showDevices(), nil
 	case "enter":
@@ -749,7 +773,8 @@ func (m Model) updateFlashDevices(key tea.KeyPressMsg) (Model, tea.Cmd) {
 	}
 	if len(stroke) == 1 && stroke[0] >= '1' && stroke[0] <= '9' {
 		idx := int(stroke[0] - '1')
-		if idx < n {
+		start, end := page.Window(m.deviceCursor, n, m.devicePageSize())
+		if idx >= start && idx < end {
 			return m.pickFlashDevice(idx)
 		}
 	}

@@ -15,8 +15,8 @@ import (
 
 const accessRegistryName = "access.yml"
 
-// LocalRepository persists only non-secret registry metadata and imports
-// legacy config.yml/console.yml records the first time it is loaded.
+// LocalRepository persists non-secret profile metadata. It also picks up
+// CLI logins made after the registry was first created.
 type LocalRepository struct {
 	Dir         string
 	Credentials bridge.CredentialStore
@@ -69,11 +69,15 @@ func (r *LocalRepository) Load(ctx context.Context) (State, error) {
 	defer r.mu.Unlock()
 	state, err := r.readRegistry()
 	if err == nil {
-		state, changed, err := r.ensureLegacyConsole(ctx, state)
+		state, appChanged, err := r.ensureLegacyApp(ctx, state)
 		if err != nil {
 			return State{}, err
 		}
-		if changed {
+		state, consoleChanged, err := r.ensureLegacyConsole(ctx, state)
+		if err != nil {
+			return State{}, err
+		}
+		if appChanged || consoleChanged {
 			if err := r.save(state); err != nil {
 				return State{}, err
 			}
@@ -154,6 +158,54 @@ type legacyConsoleConfig struct {
 	} `yaml:"spec"`
 }
 
+func legacyProfile(filename string, contents []byte) (Profile, string) {
+	var legacy legacyAppConfig
+	if yaml.Unmarshal(contents, &legacy) != nil || legacy.Kind != "Config" || legacy.Spec.Email == "" {
+		return Profile{}, ""
+	}
+	name := legacy.Metadata.Name
+	if name == "" {
+		name = strings.TrimSuffix(filename, ".yml")
+		if filename == "config.yml" {
+			name = "default"
+		}
+	}
+	return Profile{
+		ID:   stableID("app", name, legacy.Spec.Email, legacy.Spec.Endpoint),
+		Name: name, Email: legacy.Spec.Email, Endpoint: legacy.Spec.Endpoint,
+	}, legacy.Spec.Token
+}
+
+// A new CLI login should be selectable without replacing the user's
+// active Access profile or overwriting a credential saved by device login.
+func (r *LocalRepository) ensureLegacyApp(ctx context.Context, state State) (State, bool, error) {
+	contents, err := os.ReadFile(filepath.Join(r.Dir, "config.yml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return state, false, nil
+	}
+	if err != nil {
+		return state, false, err
+	}
+	profile, token := legacyProfile("config.yml", contents)
+	if token == "" {
+		return state, false, nil
+	}
+	_, exists := findProfile(state.Profiles, profile.ID)
+	if !exists {
+		if r.Credentials != nil {
+			if err := r.Credentials.Set(ctx, profile.ID, token); err != nil {
+				return state, false, err
+			}
+		}
+		state.Profiles = upsertProfile(state.Profiles, profile)
+	}
+	if _, active := findProfile(state.Profiles, state.ActiveProfileID); !active {
+		state.ActiveProfileID = profile.ID
+		return state, true, nil
+	}
+	return state, !exists, nil
+}
+
 func (r *LocalRepository) importLegacy(ctx context.Context) (State, error) {
 	state := State{}
 	entries, err := os.ReadDir(r.Dir)
@@ -186,24 +238,16 @@ func (r *LocalRepository) importLegacy(ctx context.Context) (State, error) {
 			}
 			continue
 		}
-		var legacy legacyAppConfig
-		if yaml.Unmarshal(contents, &legacy) != nil || legacy.Kind != "Config" || legacy.Spec.Email == "" {
+		profile, token := legacyProfile(entry.Name(), contents)
+		if profile.ID == "" {
 			continue
 		}
-		name := strings.TrimSuffix(entry.Name(), ".yml")
-		if entry.Name() == "config.yml" {
-			name = "default"
-		}
-		if legacy.Metadata.Name != "" {
-			name = legacy.Metadata.Name
-		}
-		profile := Profile{ID: stableID("app", name, legacy.Spec.Email, legacy.Spec.Endpoint), Name: name, Email: legacy.Spec.Email, Endpoint: legacy.Spec.Endpoint}
 		state.Profiles = upsertProfile(state.Profiles, profile)
 		if entry.Name() == "config.yml" {
 			state.ActiveProfileID = profile.ID
 		}
-		if legacy.Spec.Token != "" && r.Credentials != nil {
-			if err := r.Credentials.Set(ctx, profile.ID, legacy.Spec.Token); err != nil {
+		if token != "" && r.Credentials != nil {
+			if err := r.Credentials.Set(ctx, profile.ID, token); err != nil {
 				return state, err
 			}
 		}

@@ -16,7 +16,7 @@
   │ Equivalent CLI                                                                                                   │
   │   plural up --ignore-preflights                                                                                  │
   │                                                                                                                  │
-  │ Press Enter to generate files. You can review them before deploying.                                             │
+  │ Press Enter to download bootstrap and generate files without deploying.                                          │
   │                                                                                                                  │
   ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -27,4 +27,4 @@
 
 
 
-  enter run · esc back · ctrl+c quit
+  enter generate files · esc back · ctrl+c quit

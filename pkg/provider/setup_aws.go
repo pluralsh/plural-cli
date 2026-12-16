@@ -53,10 +53,8 @@ func (awsSetup) Preflights(ctx context.Context, values map[string]string) error 
 		goContext: &ctx,
 		ctx:       map[string]any{"IAMSession": iamSession},
 	}
-	for _, pre := range prov.Preflights() {
-		if err := pre.Validate(); err != nil {
-			return err
-		}
-	}
-	return nil
+	// The wizard renders its own progress and errors. Validate prints directly
+	// to the terminal, which corrupts the next Bubble Tea frame.
+	_, err = prov.checkIAMPermissions()
+	return err
 }

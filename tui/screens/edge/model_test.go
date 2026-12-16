@@ -3,6 +3,7 @@ package edge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,48 @@ func TestFlashRequiresConfirm(t *testing.T) {
 	}
 	if loader.flash.Image != "kairos.img" || loader.flash.Device != "/dev/sdb" {
 		t.Fatalf("flash options = %#v", loader.flash)
+	}
+}
+
+func TestFlashDeviceListKeepsSelectionAndManualPathVisible(t *testing.T) {
+	loader := &fakeLoader{}
+	m := New(t.Context(), loader, theme.New(colorprofile.ASCII))
+	m.listDevices = func() ([]pkgedge.FlashDevice, error) {
+		disks := make([]pkgedge.FlashDevice, 25)
+		for i := range disks {
+			disks[i].Path = fmt.Sprintf("/mock/usb-%02d", i+1)
+		}
+		return disks, nil
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	m.inputs[0].SetValue("test.img")
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	for i := 1; i <= 25; i++ {
+		view := normalizeView(m.View(80, 24))
+		if !strings.Contains(view, fmt.Sprintf("› %d  /mock/usb-%02d", i, i)) {
+			t.Fatalf("device %d hidden:\n%s", i, view)
+		}
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	if !strings.Contains(m.View(80, 24), "› 26  Enter path") {
+		t.Fatal("manual path was clipped")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	if m.mode != modeFlashDevices {
+		t.Fatal("shortcut selected an off-screen disk")
+	}
+	manual, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if manual.mode != modeFlashDevicePath {
+		t.Fatal("manual path was not selectable")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	if !strings.Contains(m.View(131, 34), "› 15  /mock/usb-15") {
+		t.Fatal("page and wheel navigation did not update the selected device")
+	}
+	confirm, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil || confirm.mode != modeFlashConfirm || confirm.flashOptions().Device != "/mock/usb-15" || loader.flash.Device != "" {
+		t.Fatal("expected only a confirmation for the visible disk")
 	}
 }
 

@@ -89,7 +89,9 @@ func (m Model) bodyAndHelp(width int) (string, string) {
 		return page.Panel(m.theme, "Resumable runs", []string{"Unable to load agent runs", m.err.Error()}, width, 14, true), "r retry · esc AI hub"
 	}
 	lines := []string{m.theme.Muted.Render("  REPOSITORY            PROVIDER     BRANCH / PR                    PROMPT")}
-	for i, item := range m.page.Items {
+	start, end := page.Window(m.cursor, len(m.page.Items), 10)
+	for i := start; i < end; i++ {
+		item := m.page.Items[i]
 		cursor := "  "
 		if i == m.cursor {
 			cursor = "› "
@@ -99,6 +101,9 @@ func (m Model) bodyAndHelp(width int) (string, string) {
 	}
 	if len(m.page.Items) == 0 {
 		lines = append(lines, "No resumable agent runs found.")
+	}
+	if footer := m.pager.Footer(m.page.HasNext); footer != "" {
+		lines = append(lines, m.theme.Muted.Render(footer))
 	}
 	return page.Panel(m.theme, "Resumable agent runs", lines, width, 14, true), "↑/↓ select · enter detail · / filter · r refresh · esc AI hub"
 }
