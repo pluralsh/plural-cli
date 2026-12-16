@@ -1,0 +1,24 @@
+  Plural  Up                                                Deployment blocked
+  ────────────────────────────────────────────────────────────────────────────
+
+  ╭─ › Cloud quotas · AWS · us-east-2 ───────────────────────────────────────╮
+  │ 1 blocked   1 warning   5 ready     Rechecks 0/5                         │
+  │                                                                          │
+  │ Resource                             Needed     Free    Limit  Status    │
+  │ › EC2 on-demand standard vCPUs           12        8       32  Blocked   │
+  │   VPCs (incl. core-infra)                 3        2        5  Warning   │
+  │   EKS clusters                            1       98      100  Ready     │
+  │   VPCs                                    1        2        5  Ready     │
+  │   Internet gateways                       1        4        5  Ready     │
+  │                                                                          │
+  │ 1 of 7   EC2 on-demand standard vCPUs                                    │
+  │ Short by 4. Raise the limit to at least 36 or free capacity.             │
+  │ 3× t3.xlarge workers for the management node group                       │
+  │ After the increase takes effect, press r to check again.                 │
+  │                                                                          │
+  │                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+  ↑/↓ select · o open · l link · r recheck · esc back

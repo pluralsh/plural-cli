@@ -18,6 +18,29 @@ func TestFlushWorkspaceRequiresValues(t *testing.T) {
 	}
 }
 
+func TestLiveRunnerRequiresQuotaReviewAndRecognizesResume(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	project := manifest.ProjectManifest{Provider: api.TEST, Region: "test-region", Cluster: "demo"}
+	path := filepath.Join(dir, "workspace.yaml")
+	if err := project.Write(path); err != nil {
+		t.Fatal(err)
+	}
+	runner := LiveRunner{}
+	if err := runner.Deploy(t.Context(), DeployInput{}, nil); err == nil || !strings.Contains(err.Error(), "check quotas") {
+		t.Fatalf("expected the wizard to require a quota review, got %v", err)
+	}
+	project.Checkpoint = "init"
+	if err := project.Write(path); err != nil {
+		t.Fatal(err)
+	}
+	review, err := CheckQuotas(t.Context(), false)
+	if err != nil || review.Skipped == "" || review.Region != project.Region {
+		t.Fatalf("expected a resume review for the generated workspace, got %+v, %v", review, err)
+	}
+}
+
 func TestFlushWorkspaceAWSWritesManifest(t *testing.T) {
 	dir := t.TempDir()
 	prev, _ := os.Getwd()

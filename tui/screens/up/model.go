@@ -48,9 +48,11 @@ const (
 	modeSelected        // Plan summary
 	modeRunning         // Flush + Generate
 	modeDone            // generate finished (or failed)
-	modeDeploying       // up.Context.Deploy (commit prompt mid-Deploy at checkpoint)
-	modeDeployCommit    // mid-Deploy commit message (TUI textinput; deploy goroutine blocked)
-	modeComplete        // deploy finished
+	modeQuotaCheck
+	modeQuotaReview
+	modeDeploying    // up.Context.Deploy (commit prompt mid-Deploy at checkpoint)
+	modeDeployCommit // mid-Deploy commit message (TUI textinput; deploy goroutine blocked)
+	modeComplete     // deploy finished
 )
 
 type keyAction uint8
@@ -97,8 +99,8 @@ type yesNoOption struct {
 
 func ignorePreflightOptions() []yesNoOption {
 	return []yesNoOption{
-		{value: false, title: "Run checks", blurb: "stop if permission checks fail (default)"},
-		{value: true, title: "Ignore", blurb: "warn and continue (--ignore-preflights)"},
+		{value: false, title: "Run checks", blurb: "require permissions and quotas (default)"},
+		{value: true, title: "Ignore", blurb: "skip quota checks (--ignore-preflights)"},
 	}
 }
 
@@ -181,6 +183,7 @@ type ensureInitMsg struct {
 
 // Model owns Up-wizard interaction state.
 type Model struct {
+	quota  quotaState
 	start  startup
 	theme  theme.Theme
 	prober upbridge.Prober
@@ -302,6 +305,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 func (m Model) applyAsync(msg tea.Msg) (Model, tea.Cmd, bool) {
 	switch msg := msg.(type) {
+	case quotaMsg:
+		next, cmd := m.applyQuotas(msg)
+		return next, cmd, true
+	case quotaLinkMsg:
+		if m.mode == modeQuotaReview && m.quota.review == msg.review && m.quota.cursor == msg.cursor && msg.err != nil {
+			m.quota.showLink = true
+		}
+		return m, nil, true
 	case profileMsg:
 		next, cmd := m.applyProfile(msg)
 		return next, cmd, true
@@ -363,7 +374,7 @@ func (m Model) applyAsync(msg tea.Msg) (Model, tea.Cmd, bool) {
 }
 
 func (m Model) applySpinner(msg spinner.TickMsg) (Model, tea.Cmd, bool) {
-	if m.mode != modeProbing && m.mode != modeAppDomain && m.mode != modeRunPreflights && m.mode != modeLoadInstances && m.mode != modeRunning && m.mode != modeDeploying && m.mode != modeSCMSetup && m.mode != modeEnsuringInit {
+	if m.mode != modeQuotaCheck && m.mode != modeProbing && m.mode != modeAppDomain && m.mode != modeRunPreflights && m.mode != modeLoadInstances && m.mode != modeRunning && m.mode != modeDeploying && m.mode != modeSCMSetup && m.mode != modeEnsuringInit {
 		return m, nil, true
 	}
 	if m.mode == modeAppDomain && (len(m.domainOpts) > 0 || m.formInput.Focused()) {
@@ -413,6 +424,8 @@ func (m Model) updateNonKey(msg tea.Msg) (Model, tea.Cmd) {
 
 func (m Model) updateByMode(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch m.mode {
+	case modeQuotaCheck, modeQuotaReview:
+		return m.updateQuotas(action, key)
 	case modeSignIn:
 		return m.updateSignIn(action, key)
 	case modeWorkspace:
@@ -832,7 +845,9 @@ func (m Model) updateDone(action keyAction) (Model, tea.Cmd) {
 		if m.runErr != nil || m.flow.DryRun {
 			return m, nil
 		}
-		// CLI: Affirm already done; Deploy runs terraform then prompts commit mid-flight.
+		if m.needsQuotas() {
+			return m.beginQuotas(0)
+		}
 		return m.beginDeploy()
 	}
 	return m, nil
@@ -928,6 +943,7 @@ func (m Model) beginDeploy() (Model, tea.Cmd) {
 	}
 	live := shouldStreamLiveRunner(runner)
 	in := upbridge.DeployInput{
+		Quotas:           m.quota.review,
 		Cloud:            m.flow.Cloud,
 		CloudCluster:     m.cloudInstance.Name,
 		ImportClusterID:  m.importClusterID,
@@ -960,6 +976,7 @@ func (m Model) deployCmd() tea.Cmd {
 		runner = upbridge.DefaultRunner()
 	}
 	in := upbridge.DeployInput{
+		Quotas:           m.quota.review,
 		Cloud:            m.flow.Cloud,
 		CloudCluster:     m.cloudInstance.Name,
 		ImportClusterID:  m.importClusterID,
@@ -995,6 +1012,7 @@ func (m Model) applyDeployDone(msg deployDoneMsg) (Model, tea.Cmd) {
 	}
 	m.deployErr = msg.err
 	m.mode = modeComplete
+	m.quota.clear()
 	m.opLogFollow = true
 	if msg.err != nil {
 		m.err = msg.err

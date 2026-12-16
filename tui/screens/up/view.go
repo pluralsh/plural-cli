@@ -22,6 +22,10 @@ func (m Model) View(width, height int) string {
 
 func (m Model) headerStatus() string {
 	switch m.mode {
+	case modeQuotaCheck:
+		return m.theme.Muted.Render("Checking quotas…")
+	case modeQuotaReview:
+		return m.quotaStatus()
 	case modeSignIn:
 		return m.theme.Muted.Render("Plural account")
 	case modeWorkspace:
@@ -194,6 +198,8 @@ func (m Model) planNextHint() string {
 
 func (m Model) bodyAndHelp(width, height int) (string, string) {
 	switch m.mode {
+	case modeQuotaCheck, modeQuotaReview:
+		return m.viewQuotas(width, height)
 	case modeSignIn, modeWorkspace:
 		return m.viewStartup(width)
 	case modeSelected:
@@ -289,7 +295,7 @@ func (m Model) viewGenerateDone(width, height int) (string, string) {
 	default:
 		lines = append(lines,
 			m.theme.Success.Render("✓ Finished generating the repo"),
-			m.theme.Muted.Render("Scroll logs below · enter Deploy · esc Plan"),
+			m.theme.Muted.Render(m.deployHint()),
 			"",
 		)
 	}
@@ -299,6 +305,9 @@ func (m Model) viewGenerateDone(width, height int) (string, string) {
 	help := "↑/↓ scroll · e export · esc plan"
 	if m.runErr == nil && !m.flow.DryRun {
 		help = "↑/↓ scroll · e export · enter deploy · esc plan"
+		if m.needsQuotas() {
+			help = "↑/↓ scroll · e export · enter check quotas · esc plan"
+		}
 	}
 	return page.Panel(m.theme, "Generate complete", lines, width, panelH, true), help
 }
@@ -662,9 +671,9 @@ func (m Model) viewIgnorePreflights(width int) (string, string) {
 		"Mode  "+m.flow.Title,
 		m.theme.Muted.Render("      "+m.flow.CLI(false)),
 		"",
-		m.theme.Muted.Render("How should setup handle failed permission checks?"),
-		m.theme.Muted.Render("Ignore lets you continue with a warning."),
-		m.theme.Muted.Render("You still need valid credentials and a working Git setup."),
+		m.theme.Muted.Render("Check permissions now and cloud quotas before deployment?"),
+		m.theme.Muted.Render("Ignore warns on permissions and skips quota checks."),
+		m.theme.Muted.Render("Credentials and Git are still required. BYOK has no cloud quotas."),
 		"",
 	)
 	intro = append(intro, m.ignoreLines(width)...)

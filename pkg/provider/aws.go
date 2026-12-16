@@ -249,6 +249,10 @@ func (aws *AWSProvider) Preflights() []*preflights.Preflight {
 	}
 }
 
+func (aws *AWSProvider) QuotaPreflights() []*preflights.Preflight {
+	return []*preflights.Preflight{preflights.NewQuotaCheck("AWS", cloudFlag, aws.checkQuotas)}
+}
+
 func (aws *AWSProvider) Flush() error {
 	if aws == nil || aws.writer == nil {
 		return nil

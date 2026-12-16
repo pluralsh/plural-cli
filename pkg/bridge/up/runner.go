@@ -47,6 +47,7 @@ type GenerateInput struct {
 // Git commit runs inside Deploy at the "commit" checkpoint (after mgmt terraform,
 // before apps) — matching plural up. Set PromptCommit to survey during that step.
 type DeployInput struct {
+	Quotas           *pkgup.QuotaReview
 	Cloud            bool
 	CloudCluster     string
 	ImportClusterID  string
@@ -127,6 +128,15 @@ func (LiveRunner) Run(ctx context.Context, in RunInput, progress ProgressFunc) (
 	})
 }
 
+// CheckQuotas prepares the generated workspace for a read-only quota review.
+func CheckQuotas(ctx context.Context, cloud bool) (*pkgup.QuotaReview, error) {
+	deployment, err := pkgup.Build(cloud)
+	if err != nil {
+		return nil, err
+	}
+	return deployment.CheckQuotas(ctx)
+}
+
 // Deploy runs up.Context.Deploy (CreateBucket / terraform / commit / apps).
 func (LiveRunner) Deploy(ctx context.Context, in DeployInput, progress ProgressFunc) error {
 	return withCommandOutputErr(in.Output, func() error {
@@ -136,28 +146,16 @@ func (LiveRunner) Deploy(ctx context.Context, in DeployInput, progress ProgressF
 		}
 
 		provider.SetCloudFlag(in.Cloud)
-		report("Building deploy context…")
-		upCtx, err := pkgup.Build(in.Cloud)
-		if err != nil {
-			return err
-		}
-		upCtx.IgnorePreflights(in.IgnorePreflights)
-
-		if in.Cloud {
-			id := in.ImportClusterID
-			if id == "" {
-				report("Resolving management cluster (ImportCluster)…")
-				id, err = ResolveImportCluster(ctx)
-				if err != nil {
-					return err
-				}
+		id := in.ImportClusterID
+		if in.Cloud && id == "" {
+			report("Resolving management cluster…")
+			var err error
+			id, err = ResolveImportCluster(ctx)
+			if err != nil {
+				return err
 			}
-			upCtx.SetImportCluster(id)
-			upCtx.CloudCluster = in.CloudCluster
 		}
-
-		report("Deploying management cluster…")
-		return upCtx.Deploy(func() error {
+		commit := func() error {
 			msg := strings.TrimSpace(in.CommitMsg)
 			if msg == "" && in.PromptCommit {
 				report("Commit checkpoint — enter a commit message…")
@@ -180,7 +178,24 @@ func (LiveRunner) Deploy(ctx context.Context, in DeployInput, progress ProgressF
 				return err
 			}
 			return git.Sync(root, msg, false)
-		})
+		}
+		report("Deploying management cluster…")
+		if in.Quotas != nil {
+			return in.Quotas.Deploy(commit, id, in.CloudCluster)
+		}
+		upCtx, err := pkgup.Build(in.Cloud)
+		if err != nil {
+			return err
+		}
+		if in.Cloud {
+			upCtx.SetImportCluster(id)
+			upCtx.CloudCluster = in.CloudCluster
+		}
+		if !in.IgnorePreflights && upCtx.Provider.Name() != api.BYOK {
+			return fmt.Errorf("check quotas before deploying")
+		}
+		upCtx.IgnorePreflights(in.IgnorePreflights)
+		return upCtx.Deploy(commit)
 	})
 }
 

@@ -9,6 +9,7 @@ import (
 type Preflight struct {
 	Name     string
 	Callback func() error
+	Quotas   QuotaCheck
 }
 
 func (pf *Preflight) Validate() error {
