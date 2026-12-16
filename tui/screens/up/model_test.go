@@ -882,6 +882,50 @@ func TestDeployErrorShowsComplete(t *testing.T) {
 	}
 }
 
+func TestFullOperationErrorIsScrollable(t *testing.T) {
+	for _, stage := range []mode{modeDone, modeComplete} {
+		for _, size := range [][2]int{{80, 24}, {131, 35}} {
+			m := testModel(t)
+			m.viewW, m.viewH = size[0], size[1]
+			m.mode, m.opLogFollow = stage, true
+			m.opLog = []string{"earlier output"}
+			err := fmt.Errorf("git push failed\n%sremote: error: File %s exceeds the file size limit\nremote: error: GH001: Large files detected\nlast diagnostic",
+				strings.Repeat("remote: warning: large file\n", 35), strings.Repeat("terraform/", 20))
+			if stage == modeComplete {
+				m.deployErr = err
+			} else {
+				m.runErr = err
+			}
+			check := func(want string) {
+				t.Helper()
+				view := ansi.Strip(m.View(m.viewW, m.viewH))
+				if !strings.Contains(view, want) || lipgloss.Height(view) > m.viewH || lipgloss.Width(view) > m.viewW {
+					t.Fatalf("expected %q in %dx%d view:\n%s", want, m.viewW, m.viewH, view)
+				}
+			}
+			check("last diagnostic")
+			check("GH001: Large files detected")
+			m, _ = quotaKey(m, tea.KeyPgUp)
+			check("remote: warning")
+			m, _ = quotaKey(m, tea.KeyHome)
+			check("earlier output")
+			check("git push failed")
+			m, _ = quotaKey(m, tea.KeyEnd)
+			check("last diagnostic")
+		}
+	}
+}
+
+func TestOperationErrorWithoutStreamOutput(t *testing.T) {
+	m := testModel(t)
+	m.mode, m.opLogFollow = modeComplete, true
+	m.deployErr = fmt.Errorf("first diagnostic\nsecond diagnostic")
+	view := m.View(80, 24)
+	if !strings.Contains(view, "first diagnostic") || !strings.Contains(view, "second diagnostic") || strings.Contains(view, "Waiting for output") {
+		t.Fatal(view)
+	}
+}
+
 func TestOpLogScrollOnDone(t *testing.T) {
 	model := testModel(t)
 	model.mode = modeDone

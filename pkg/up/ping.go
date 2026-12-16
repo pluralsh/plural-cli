@@ -18,13 +18,13 @@ import (
 
 func testDns(domain string) error {
 	ping := fmt.Sprintf("Querying %s...\n", domain)
-	return retrier(ping, "DNS fully resolved, testing if console is functional...\n", func() error {
-		return doTestDns(domain)
+	return retrier(ping, "DNS fully resolved, testing if console is functional...\n", func(ctx context.Context) error {
+		return doTestDns(ctx, domain)
 	})
 }
 
-func doTestDns(domain string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func doTestDns(parent context.Context, domain string) error {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
 	callDns := func(t dns.Type) error {
@@ -82,7 +82,7 @@ func pingWith(client *http.Client, url string, timeout, certTimeout, interval ti
 	deadline := start.Add(timeout)
 	waitingForCert := false
 	for {
-		fmt.Printf("Pinging %s...\n", url)
+		_, _ = fmt.Fprintf(commandStdoutWriter(), "Pinging %s...\n", url)
 		err := get(client, url)
 		if err == nil {
 			utils.Success("Found status code 200, console up!\n")
@@ -140,14 +140,14 @@ func waitForConsole() error {
 	return retrier(
 		"Waiting for console deployment to become ready...\n",
 		"Console deployment is ready!\n",
-		func() error {
+		func(ctx context.Context) error {
 			kube, err := kubernetes.Kubernetes()
 			if err != nil {
 				return err
 			}
 
 			deploy, err := kube.GetClient().AppsV1().Deployments("plrl-console").
-				Get(context.Background(), "console", metav1.GetOptions{})
+				Get(ctx, "console", metav1.GetOptions{})
 			if err != nil {
 				return err
 			}
@@ -162,30 +162,20 @@ func waitForConsole() error {
 	)
 }
 
-func retrier(retryMsg, successMsg string, f func() error) error {
-	done := make(chan bool)
+func retrier(retryMsg, successMsg string, f func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	var resErr error
 	defer cancel()
-
-	go func() {
-		for {
-			fmt.Print(retryMsg)
-			err := f()
-			if err == nil {
-				utils.Success("%s", successMsg)
-				done <- true
-				return
-			}
-			resErr = err
-			time.Sleep(10 * time.Second)
+	for {
+		_, _ = fmt.Fprint(commandStdoutWriter(), retryMsg)
+		err := f(ctx)
+		if err == nil {
+			utils.Success("%s", successMsg)
+			return nil
 		}
-	}()
-
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return resErr
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(10 * time.Second):
+		}
 	}
 }
