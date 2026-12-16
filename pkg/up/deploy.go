@@ -68,7 +68,7 @@ func (c *Context) completeCheckpoint(checkpoint string) error {
 
 func (c *Context) Deploy(commit func() error) error {
 	if c.Provider.Name() == api.BYOK && c.Cloud {
-		return nil
+		return fmt.Errorf("the deployment operator must be installed for Cloud BYOK")
 	}
 
 	if c.Provider.Name() == api.BYOK {

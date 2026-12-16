@@ -57,10 +57,7 @@ type ConsoleResolver interface {
 	ActiveConsole(context.Context) (url, token string, err error)
 }
 
-type API interface {
-	ListAgentRuns(first int64) ([]*gqlclient.AgentRunMinimalFragment, error)
-	GetAgentRun(id string) (*gqlclient.AgentRunMinimalFragment, error)
-}
+type API = console.AgentRunsClient
 
 type ClientFactory func(token, url string) (API, error)
 
@@ -75,7 +72,7 @@ func NewService(resolve ConsoleResolver) *Service {
 	return &Service{
 		resolve: resolve,
 		newClient: func(token, url string) (API, error) {
-			return console.NewConsoleClient(token, url)
+			return console.NewAgentRunsClient(token, url), nil
 		},
 		pageSize: defaultPageSize,
 	}
@@ -100,21 +97,49 @@ func (s *Service) List(ctx context.Context, after *string, query string) (Page, 
 	if err != nil {
 		return Page{}, err
 	}
-	runs, err := client.ListAgentRuns(defaultListLimit)
-	if err != nil {
-		return Page{}, err
+	size := s.pageSize
+	if size <= 0 {
+		size = defaultPageSize
 	}
-	items := make([]Summary, 0, len(runs))
-	for _, run := range runs {
-		if !resumable(run) {
-			continue
+	var page Page
+	var cursor *string
+	for {
+		if err := ctx.Err(); err != nil {
+			return Page{}, err
 		}
-		summary := summaryFromRun(run)
-		if matches(summary, query) {
-			items = append(items, summary)
+		runs, err := client.ListAgentRunsPage(cursor, defaultListLimit)
+		if err != nil {
+			return Page{}, err
 		}
+		for _, edge := range runs.GetEdges() {
+			run := edge.GetNode()
+			if after != nil {
+				if run.GetID() == *after {
+					after = nil
+				}
+				continue
+			}
+			if !resumable(run) {
+				continue
+			}
+			item := summaryFromRun(run)
+			if !matches(item, query) {
+				continue
+			}
+			if len(page.Items) == size {
+				page.HasNext = true
+				return page, nil
+			}
+			page.Items = append(page.Items, item)
+			page.EndCursor = item.ID
+		}
+		info := runs.GetPageInfo()
+		next := info.GetEndCursor()
+		if !info.GetHasNextPage() || next == nil || *next == "" || cursor != nil && *cursor == *next {
+			return page, nil
+		}
+		cursor = next
 	}
-	return pageItems(items, after, s.pageSize), nil
 }
 
 func (s *Service) Get(ctx context.Context, id string) (Detail, error) {
@@ -184,25 +209,4 @@ func matches(item Summary, query string) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(strings.Join([]string{item.ID, item.Repository, item.Branch, item.Provider, item.Prompt, item.PRRef}, " ")), query)
-}
-
-func pageItems(items []Summary, after *string, pageSize int) Page {
-	if pageSize <= 0 {
-		pageSize = defaultPageSize
-	}
-	start := 0
-	if after != nil {
-		for i, item := range items {
-			if item.ID == *after {
-				start = i + 1
-				break
-			}
-		}
-	}
-	end := min(len(items), start+pageSize)
-	page := Page{Items: items[start:end], HasNext: end < len(items)}
-	if len(page.Items) > 0 {
-		page.EndCursor = page.Items[len(page.Items)-1].ID
-	}
-	return page
 }

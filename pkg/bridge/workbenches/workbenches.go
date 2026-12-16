@@ -96,31 +96,82 @@ func (s *Service) List(ctx context.Context, after *string, query string) (Page, 
 		return Page{}, err
 	}
 
+	var page Page
+	err = walkJobs(ctx, client, func(item Summary) bool {
+		if after != nil {
+			if item.ID == *after {
+				after = nil
+			}
+			return true
+		}
+		if !matches(item, query) {
+			return true
+		}
+		if len(page.Items) == defaultPageSize {
+			page.HasNext = true
+			return false
+		}
+		page.Items = append(page.Items, item)
+		page.EndCursor = item.ID
+		return true
+	})
+	return page, err
+}
+
+// Walk the newest batch from each workbench before visiting older jobs.
+// Stop as soon as the caller has enough matching rows or finds its detail.
+func walkJobs(ctx context.Context, client API, visit func(Summary) bool) error {
+	var after *string
+	var more []*gqlclient.WorkbenchFragment
 	first := int64(20)
-	workbenches, err := client.ListWorkbenches(nil, &first, nil)
-	if err != nil {
-		return Page{}, err
-	}
-	items := make([]Summary, 0)
-	if workbenches != nil {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		workbenches, err := client.ListWorkbenches(after, &first, nil)
+		if err != nil {
+			return err
+		}
 		for _, edge := range workbenches.GetEdges() {
-			if edge == nil || edge.GetNode() == nil {
+			if workbench := edge.GetNode(); workbench != nil {
+				more = append(more, workbench)
+			}
+		}
+		info := workbenches.GetPageInfo()
+		next := info.GetEndCursor()
+		if !info.GetHasNextPage() || next == nil || *next == "" || after != nil && *after == *next {
+			break
+		}
+		after = next
+	}
+	last := make(map[string]string)
+	for number := 1; len(more) > 0; number++ {
+		current := more
+		more = nil
+		for _, workbench := range current {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			id := workbench.GetID()
+			jobs, err := client.ListWorkbenchJobs(id, number, defaultPageSize)
+			if err != nil {
+				return err
+			}
+			if len(jobs) == 0 || last[id] == jobs[len(jobs)-1].ID {
 				continue
 			}
-			workbench := edge.GetNode()
-			jobs, err := client.ListWorkbenchJobs(workbench.GetID(), 1, defaultPageSize)
-			if err != nil {
-				return Page{}, err
-			}
+			last[id] = jobs[len(jobs)-1].ID
 			for _, job := range jobs {
-				summary := summaryFromJob(job, workbench.GetName())
-				if matches(summary, query) {
-					items = append(items, summary)
+				if !visit(summaryFromJob(job, workbench.GetName())) {
+					return nil
 				}
+			}
+			if len(jobs) == defaultPageSize {
+				more = append(more, workbench)
 			}
 		}
 	}
-	return pageItems(items, after, defaultPageSize), nil
+	return nil
 }
 
 func (s *Service) Get(ctx context.Context, id string) (Detail, error) {
@@ -131,14 +182,20 @@ func (s *Service) Get(ctx context.Context, id string) (Detail, error) {
 	if id == "" {
 		return Detail{}, &bridge.Error{Code: bridge.ErrorInvalid, Err: errors.New("workbench job id is required")}
 	}
-	page, err := s.List(ctx, nil, id)
+	client, err := s.client(ctx)
 	if err != nil {
 		return Detail{}, err
 	}
-	for _, item := range page.Items {
-		if item.ID == id {
-			return Detail{Summary: item}, nil
+	var detail Detail
+	err = walkJobs(ctx, client, func(item Summary) bool {
+		if item.ID != id {
+			return true
 		}
+		detail = Detail{Summary: item}
+		return false
+	})
+	if err != nil || detail.ID != "" {
+		return detail, err
 	}
 	return Detail{}, &bridge.Error{Code: bridge.ErrorUnavailable, Err: errors.New("workbench job was not found")}
 }
@@ -184,22 +241,4 @@ func matches(item Summary, query string) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(strings.Join([]string{item.ID, item.WorkbenchID, item.WorkbenchName, item.Prompt, item.Status}, " ")), query)
-}
-
-func pageItems(items []Summary, after *string, pageSize int) Page {
-	start := 0
-	if after != nil {
-		for i, item := range items {
-			if item.ID == *after {
-				start = i + 1
-				break
-			}
-		}
-	}
-	end := min(len(items), start+pageSize)
-	page := Page{Items: items[start:end], HasNext: end < len(items)}
-	if len(page.Items) > 0 {
-		page.EndCursor = page.Items[len(page.Items)-1].ID
-	}
-	return page
 }

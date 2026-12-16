@@ -68,13 +68,13 @@ func PersistAppDomain(domain string) error {
 
 // EnsureExistingWorkspace mirrors Plural.ensureWorkspace: Plural DNS check, branch context, gitignore.
 // Does not print CLI Highlight lines — the TUI shows its own status.
-func EnsureExistingWorkspace() error {
+func EnsureExistingWorkspace(dryRun bool) error {
 	proj, err := manifest.FetchProject()
 	if err != nil {
 		return err
 	}
 
-	if proj.Network != nil && proj.Network.PluralDns {
+	if !dryRun && proj.Network != nil && proj.Network.PluralDns {
 		client := api.NewClient()
 		if err := client.CreateDomain(proj.Network.Subdomain); err != nil {
 			return err

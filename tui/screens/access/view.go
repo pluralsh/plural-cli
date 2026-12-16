@@ -9,6 +9,7 @@ import (
 )
 
 const profilePanelHeight = 8
+const profilesPerPanel = (profilePanelHeight - 2) / 2
 
 func (m Model) View(width, height int) string {
 	width, height = page.Size(width, height)
@@ -27,8 +28,7 @@ func (m Model) View(width, height int) string {
 		body = page.Panel(m.theme, "Add Console connection", m.consoleFormLines(contentWidth-4), contentWidth, 9, true)
 		help = "enter next/save · esc cancel · token is stored securely"
 	case modeAccounts:
-		body = page.Panel(m.theme, "Choose acting identity", m.accountLines(), contentWidth, 10, true)
-		help = "↑/↓ select · enter use for this session · esc cancel"
+		body, help = m.accountPickerView(contentWidth, height)
 	default:
 		body = m.profileOverview(contentWidth)
 		if contentWidth < 100 {
@@ -57,18 +57,29 @@ func (m Model) profileOverview(width int) string {
 	gap := 1
 	leftWidth := (width - gap) / 2
 	rightWidth := width - gap - leftWidth
-	profiles := page.Panel(m.theme, "Plural App profiles", m.profileLines(), leftWidth, profilePanelHeight, m.panel == 0)
-	consoles := page.Panel(m.theme, "Console profiles", m.consoleLines(), rightWidth, profilePanelHeight, m.panel == 1)
+	appTitle := profileTitle("Plural App profiles", m.appCursor, len(m.snapshot.State.Profiles))
+	consoleTitle := profileTitle("Console profiles", m.consoleCursor, len(m.snapshot.State.ConsoleProfiles))
+	profiles := page.Panel(m.theme, appTitle, m.profileLines(), leftWidth, profilePanelHeight, m.panel == 0)
+	consoles := page.Panel(m.theme, consoleTitle, m.consoleLines(), rightWidth, profilePanelHeight, m.panel == 1)
 	columns := lipgloss.JoinHorizontal(lipgloss.Top, profiles, " ", consoles)
 	return columns + "\n\n" + page.Panel(m.theme, "Effective context", m.contextLines(), width, 6, false)
+}
+
+func profileTitle(title string, cursor, count int) string {
+	if count > profilesPerPanel {
+		return fmt.Sprintf("%s · %d/%d", title, cursor+1, count)
+	}
+	return title
 }
 
 func (m Model) profileLines() []string {
 	if len(m.snapshot.State.Profiles) == 0 {
 		return []string{m.theme.Warning.Render("○ Not connected"), m.theme.Muted.Render("  Press n to sign in with a device code.")}
 	}
-	lines := make([]string, 0, 2*len(m.snapshot.State.Profiles))
-	for i, profile := range m.snapshot.State.Profiles {
+	start, end := page.Window(m.appCursor, len(m.snapshot.State.Profiles), profilesPerPanel)
+	lines := make([]string, 0, 2*(end-start))
+	for i := start; i < end; i++ {
+		profile := m.snapshot.State.Profiles[i]
 		cursor := "  "
 		if m.panel == 0 && i == m.appCursor {
 			cursor = "› "
@@ -86,8 +97,10 @@ func (m Model) consoleLines() []string {
 	if len(m.snapshot.State.ConsoleProfiles) == 0 {
 		return []string{m.theme.Warning.Render("○ Skipped for now"), m.theme.Muted.Render("  Press c to connect later.")}
 	}
-	lines := make([]string, 0, 2*len(m.snapshot.State.ConsoleProfiles))
-	for i, profile := range m.snapshot.State.ConsoleProfiles {
+	start, end := page.Window(m.consoleCursor, len(m.snapshot.State.ConsoleProfiles), profilesPerPanel)
+	lines := make([]string, 0, 2*(end-start))
+	for i := start; i < end; i++ {
+		profile := m.snapshot.State.ConsoleProfiles[i]
 		cursor := "  "
 		if m.panel == 1 && i == m.consoleCursor {
 			cursor = "› "
@@ -119,20 +132,33 @@ func (m Model) contextLines() []string {
 	return lines
 }
 
-func (m Model) accountLines() []string {
-	if len(m.snapshot.ServiceAccounts) == 0 {
-		return []string{m.theme.Warning.Render("○ No service accounts available."), m.theme.Muted.Render("  esc returns to profile selection")}
+func accountPageSize(height int) int {
+	_, height = page.Size(0, height)
+	// Reserve five rows for the page header and help, two for the border,
+	// and two for the session notice below the accounts.
+	return max(1, height-9)
+}
+
+func (m Model) accountPickerView(width, height int) (string, string) {
+	const heading = "Choose acting identity"
+	accounts := m.snapshot.ServiceAccounts
+	if len(accounts) == 0 {
+		lines := []string{m.theme.Warning.Render("○ No service accounts available.")}
+		return page.Panel(m.theme, heading, lines, width, 6, true), "esc back"
 	}
-	lines := make([]string, 0, len(m.snapshot.ServiceAccounts)+1)
-	for i, account := range m.snapshot.ServiceAccounts {
-		cursor := "  "
+	start, end := page.Window(m.accountCursor, len(accounts), accountPageSize(height))
+	lines := make([]string, 0, end-start+2)
+	for i := start; i < end; i++ {
 		if i == m.accountCursor {
-			cursor = "› "
+			lines = append(lines, m.theme.Title.Render("› "+accounts[i].Email))
+		} else {
+			lines = append(lines, "  "+accounts[i].Email)
 		}
-		lines = append(lines, cursor+account.Email)
 	}
-	lines = append(lines, "", m.theme.Muted.Render("The exchanged credential remains in memory only."))
-	return lines
+	lines = append(lines, "", m.theme.Muted.Render("The selected identity applies only to this session."))
+	title := fmt.Sprintf("%s · %d of %d", heading, m.accountCursor+1, len(accounts))
+	help := "↑/↓ or wheel · PgUp/PgDn · Home/End · enter use · esc cancel"
+	return page.Panel(m.theme, title, lines, width, max(10, len(lines)+2), true), help
 }
 
 func (m Model) consoleFormLines(innerWidth int) []string {

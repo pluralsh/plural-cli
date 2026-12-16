@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	accessbridge "github.com/pluralsh/plural-cli/pkg/bridge/access"
+	"github.com/pluralsh/plural-cli/tui/components/page"
 	"github.com/pluralsh/plural-cli/tui/navigation"
 	"github.com/pluralsh/plural-cli/tui/theme"
 )
@@ -54,6 +55,10 @@ const (
 	keyActionPreviousPanel
 	keyActionMoveUp
 	keyActionMoveDown
+	keyActionPageUp
+	keyActionPageDown
+	keyActionHome
+	keyActionEnd
 	keyActionConfirm
 	keyActionRefresh
 	keyActionDeviceLogin
@@ -69,6 +74,10 @@ var keyActionKeystrokes = map[keyAction][]string{
 	keyActionPreviousPanel:     {"shift+tab"},
 	keyActionMoveUp:            {"up", "k"},
 	keyActionMoveDown:          {"down", "j"},
+	keyActionPageUp:            {"pgup"},
+	keyActionPageDown:          {"pgdown"},
+	keyActionHome:              {"home"},
+	keyActionEnd:               {"end"},
 	keyActionConfirm:           {"enter"},
 	keyActionRefresh:           {"r"},
 	keyActionDeviceLogin:       {"n"},
@@ -101,6 +110,8 @@ type Model struct {
 	appCursor     int
 	consoleCursor int
 	accountCursor int
+	width         int
+	height        int
 	mode          mode
 	authorization accessbridge.DeviceAuthorization
 	operationCtx  context.Context
@@ -145,6 +156,25 @@ func (m Model) load() tea.Msg {
 
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+	case tea.MouseWheelMsg:
+		delta := page.WheelDelta(msg)
+		if m.loading || delta == 0 {
+			return m, nil
+		}
+		if m.AccountPickerOpen() {
+			m.scrollAccounts(delta)
+		} else if m.mode == modeProfiles && msg.Y >= 3 && msg.Y < 3+profilePanelHeight {
+			width, _ := page.Size(m.width, m.height)
+			m.panel = 0
+			if msg.X >= width/2 {
+				m.panel = 1
+			}
+			m.scrollProfiles(delta)
+		}
+		return m, nil
 	case loadedMsg:
 		m.loading = false
 		m.err = msg.err
@@ -221,6 +251,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 	action := actionForKeystroke(key.Keystroke())
 	if action == keyActionBack || (action == keyActionCancelOperation && m.cancel != nil) {
+		m.err = nil
 		if m.cancel != nil {
 			m.cancel()
 			m.loginRequest++
@@ -232,7 +263,6 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 		}
 		if m.mode != modeProfiles {
 			m.mode = modeProfiles
-			m.err = nil
 			return m, nil
 		}
 		return m, navigation.Navigate(navigation.Welcome)
@@ -248,7 +278,10 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m.updateForm(key)
 	}
 	if m.mode == modeAccounts {
-		return m.updateAccounts(key)
+		return m.updateAccounts(action)
+	}
+	if action != keyActionNone {
+		m.err = nil
 	}
 	switch action {
 	case keyActionNextPanel:
@@ -259,6 +292,16 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 		m = m.move(-1)
 	case keyActionMoveDown:
 		m = m.move(1)
+	case keyActionPageUp:
+		m.scrollProfiles(-profilesPerPanel)
+	case keyActionPageDown:
+		m.scrollProfiles(profilesPerPanel)
+	case keyActionHome, keyActionEnd:
+		cursor, count := m.profileSelection()
+		*cursor = 0
+		if action == keyActionEnd {
+			*cursor = max(0, count-1)
+		}
 	case keyActionConfirm:
 		return m.activate()
 	case keyActionRefresh:
@@ -300,19 +343,52 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 // applying its global quit binding.
 func (m Model) HasCancellableOperation() bool { return m.cancel != nil }
 
-func (m Model) updateAccounts(key tea.KeyPressMsg) (Model, tea.Cmd) {
+// AccountPickerOpen reports whether the acting identity picker is active.
+func (m Model) AccountPickerOpen() bool { return m.mode == modeAccounts }
+
+func (m Model) MouseEnabled() bool {
+	return m.AccountPickerOpen() || m.mode == modeProfiles &&
+		(len(m.snapshot.State.Profiles) > profilesPerPanel || len(m.snapshot.State.ConsoleProfiles) > profilesPerPanel)
+}
+
+func (m *Model) profileSelection() (*int, int) {
+	if m.panel == 0 {
+		return &m.appCursor, len(m.snapshot.State.Profiles)
+	}
+	return &m.consoleCursor, len(m.snapshot.State.ConsoleProfiles)
+}
+
+func (m *Model) scrollProfiles(delta int) {
+	cursor, count := m.profileSelection()
+	*cursor = page.Scroll(*cursor, count, delta)
+}
+
+func (m *Model) scrollAccounts(delta int) {
+	m.accountCursor = page.Scroll(m.accountCursor, len(m.snapshot.ServiceAccounts), delta)
+}
+
+func (m Model) updateAccounts(action keyAction) (Model, tea.Cmd) {
 	count := len(m.snapshot.ServiceAccounts)
-	switch actionForKeystroke(key.Keystroke()) {
+	if count == 0 {
+		return m, nil
+	}
+	switch action {
 	case keyActionMoveUp:
 		m.accountCursor = clampCursor(m.accountCursor-1, count)
 	case keyActionMoveDown:
 		m.accountCursor = clampCursor(m.accountCursor+1, count)
+	case keyActionPageUp:
+		m.scrollAccounts(-accountPageSize(m.height))
+	case keyActionPageDown:
+		m.scrollAccounts(accountPageSize(m.height))
+	case keyActionHome:
+		m.accountCursor = 0
+	case keyActionEnd:
+		m.accountCursor = count - 1
 	case keyActionConfirm:
-		if count > 0 {
-			email := m.snapshot.ServiceAccounts[m.accountCursor].Email
-			m.loading = true
-			return m, func() tea.Msg { return changedMsg{err: m.manager.Impersonate(m.ctx, email)} }
-		}
+		email := m.snapshot.ServiceAccounts[m.accountCursor].Email
+		m.loading = true
+		return m, func() tea.Msg { return changedMsg{err: m.manager.Impersonate(m.ctx, email)} }
 	}
 	return m, nil
 }
@@ -339,11 +415,8 @@ func (m Model) updateForm(msg tea.Msg) (Model, tea.Cmd) {
 }
 
 func (m Model) move(delta int) Model {
-	if m.panel == 0 {
-		m.appCursor = clampCursor(m.appCursor+delta, len(m.snapshot.State.Profiles))
-	} else {
-		m.consoleCursor = clampCursor(m.consoleCursor+delta, len(m.snapshot.State.ConsoleProfiles))
-	}
+	cursor, count := m.profileSelection()
+	*cursor = clampCursor(*cursor+delta, count)
 	return m
 }
 func clampCursor(cursor, count int) int {

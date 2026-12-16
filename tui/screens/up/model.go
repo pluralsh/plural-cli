@@ -3,6 +3,7 @@ package up
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -44,10 +45,10 @@ const (
 	modeSelectSCM       // scm.Setup: github / gitlab / bitbucket
 	modeSCMSetup        // tea.Exec: device login + create + clone
 	modeAppDomain       // askAppDomain parity
-	modeAffirmDeploy    // common.AffirmUp before deploy
 	modeSelected        // Plan summary
 	modeRunning         // Flush + Generate
 	modeDone            // generate finished (or failed)
+	modeAffirmDeploy    // self-hosted deployment or Cloud BYOK replacement
 	modeQuotaCheck
 	modeQuotaReview
 	modeDeploying    // up.Context.Deploy (commit prompt mid-Deploy at checkpoint)
@@ -118,10 +119,20 @@ func setupGitContinueOptions() []yesNoOption {
 	}
 }
 
-func affirmDeployOptions() []yesNoOption {
+func (m Model) affirmDeployOptions() []yesNoOption {
+	if m.cloudBYOK() {
+		return []yesNoOption{
+			{value: true, title: "Yes", blurb: "Replace the existing deployment operator"},
+			{value: false, title: "No", blurb: "Keep the existing operator and return"},
+		}
+	}
+	next := "Deploy the management cluster now"
+	if m.needsQuotas() {
+		next = "Check quotas and review limits before deploying"
+	}
 	return []yesNoOption{
-		{value: true, title: "Yes", blurb: "ready to set up the management cluster (default)"},
-		{value: false, title: "No", blurb: "cancel deploy — review generated terraform/helm first"},
+		{value: true, title: "Yes", blurb: next},
+		{value: false, title: "No", blurb: "Return to the generated files and logs"},
 	}
 }
 
@@ -161,9 +172,9 @@ type instancesMsg struct {
 }
 
 type runDoneMsg struct {
-	err             error
-	steps           []string
-	importClusterID string
+	err    error
+	steps  []string
+	result upbridge.RunResult
 }
 
 type deployDoneMsg struct {
@@ -206,6 +217,7 @@ type Model struct {
 	scmRepo             string
 	appDomain           string
 	appDomainConfigured bool
+	domainPrompted      bool
 	domainOpts          []string
 	domainNote          string // zone fetch ignored (CLI "ignoring domain setup...")
 	spinner             spinner.Model
@@ -224,6 +236,8 @@ type Model struct {
 	runSteps         []string
 	runErr           error
 	importClusterID  string
+	operator         *upbridge.OperatorTarget
+	replaceOperator  bool
 	commitMsg        string
 	deployErr        error
 	opLog            []string    // terraform / generate lines shown in-TUI
@@ -254,7 +268,7 @@ type Model struct {
 	// hasWorkspace / loadWorkspace / ensureWorkspace stub the skip-init path in tests.
 	hasWorkspace     func() bool
 	loadWorkspace    func() (upbridge.ExistingWorkspace, error)
-	ensureWorkspace  func() error
+	ensureWorkspace  func(bool) error
 	persistAppDomain func(domain string) error
 }
 
@@ -697,7 +711,7 @@ func (m Model) ensureInitCmd() tea.Cmd {
 		ensure = upbridge.EnsureExistingWorkspace
 	}
 	return func() tea.Msg {
-		return ensureInitMsg{err: ensure()}
+		return ensureInitMsg{err: ensure(m.flow.DryRun)}
 	}
 }
 
@@ -712,8 +726,21 @@ func (m Model) applyEnsureInit(msg ensureInitMsg) (Model, tea.Cmd) {
 	}
 	m.err = nil
 	if m.flow.DryRun {
-		m.mode = modeSelected
-		return m, nil
+		return m.beginPlan()
+	}
+	if m.cloudBYOK() {
+		// Require a local selection even when the repo contains a kubeconfig.
+		// A kubeconfig from a cloned workspace can contain executable plugins.
+		for i, field := range m.formFields {
+			if field.Key == "kubeconfig" {
+				m.mode, m.formIndex = modeProviderForm, i
+				if m.formValues[field.Key] == "" {
+					m.formValues[field.Key] = field.Default
+				}
+				m.applyLoadFormField()
+				return m, nil
+			}
+		}
 	}
 	return m.beginAppDomain()
 }
@@ -722,6 +749,10 @@ func (m Model) updateProviderForm(action keyAction, key tea.KeyPressMsg) (Model,
 	switch action {
 	case keyActionBack:
 		m.resetConsoleInput()
+		if m.alreadyInit {
+			m.mode, m.err = modeAlreadyInit, nil
+			return m, nil
+		}
 		m.mode = modeSelectProvider
 		m.provider = upbridge.Provider{}
 		m.formFields = nil
@@ -767,7 +798,7 @@ func (m Model) updateProviderForm(action keyAction, key tea.KeyPressMsg) (Model,
 			return m, nil
 		}
 		m.saveFormField()
-		if m.formIndex > 0 {
+		if m.formIndex > 0 && !m.alreadyInit {
 			m.formIndex--
 			m.applyLoadFormField()
 		}
@@ -786,24 +817,22 @@ func (m Model) updateSelected(action keyAction) (Model, tea.Cmd) {
 	case keyActionConfirm:
 		return m.beginRun()
 	case keyActionBack:
-		if m.flow.Cloud {
-			// Cloud skips Affirm — Esc returns to domain (or provider when dry-run).
-			if !m.flow.DryRun {
-				m.mode = modeAppDomain
-				if m.domainIsSelect() {
-					m.formInput.Blur()
-				} else {
-					m.formInput.SetValue(m.appDomain)
-					m.formInput.Focus()
-				}
-				m.err = nil
-				return m, nil
-			}
+		m.err = nil
+		if m.alreadyInit && !m.domainPrompted {
+			m.mode = modeAlreadyInit
+			return m, nil
 		}
 		if !m.flow.DryRun {
-			m.mode = modeAffirmDeploy
-			m.cursor = 0
-			m.err = nil
+			if !m.domainPrompted {
+				return m.backFromDomain()
+			}
+			m.mode = modeAppDomain
+			if m.domainIsSelect() {
+				m.formInput.Blur()
+			} else {
+				m.formInput.SetValue(m.appDomain)
+				m.formInput.Focus()
+			}
 			return m, nil
 		}
 		if len(m.formFields) > 0 {
@@ -845,10 +874,13 @@ func (m Model) updateDone(action keyAction) (Model, tea.Cmd) {
 		if m.runErr != nil || m.flow.DryRun {
 			return m, nil
 		}
-		if m.needsQuotas() {
-			return m.beginQuotas(0)
+		// The CLI asks for confirmation only after generation, and only for
+		// self-hosted clusters. Keep the generation log available for review.
+		if !m.flow.Cloud {
+			m.mode, m.cursor = modeAffirmDeploy, 0
+			return m, nil
 		}
-		return m.beginDeploy()
+		return m.checkQuotasOrDeploy()
 	}
 	return m, nil
 }
@@ -863,7 +895,7 @@ func (m Model) updateComplete(action keyAction) (Model, tea.Cmd) {
 	}
 	if action == keyActionBack {
 		m.mode = modeDone
-		m.deployErr = nil
+		m.deployErr, m.err = nil, nil
 		return m, nil
 	}
 	return m, nil
@@ -926,7 +958,27 @@ func (m *Model) scrollOpLog(delta, window int) {
 	}
 }
 
+func (m Model) cloudBYOK() bool {
+	return m.flow.Cloud && m.provider.ID == "byok"
+}
+
+func (m Model) deployInput() upbridge.DeployInput {
+	return upbridge.DeployInput{
+		Quotas:           m.quota.review,
+		Cloud:            m.flow.Cloud,
+		CloudCluster:     m.cloudInstance.Name,
+		ImportClusterID:  m.importClusterID,
+		Operator:         m.operator,
+		ReplaceOperator:  m.replaceOperator,
+		IgnorePreflights: m.ignorePreflights,
+		CommitMsg:        m.commitMsg,
+	}
+}
+
 func (m Model) beginDeploy() (Model, tea.Cmd) {
+	if m.flow.DryRun {
+		return m, nil
+	}
 	m.mode = modeDeploying
 	m.deployErr = nil
 	m.runSteps = nil
@@ -942,22 +994,17 @@ func (m Model) beginDeploy() (Model, tea.Cmd) {
 		runner = upbridge.DefaultRunner()
 	}
 	live := shouldStreamLiveRunner(runner)
-	in := upbridge.DeployInput{
-		Quotas:           m.quota.review,
-		Cloud:            m.flow.Cloud,
-		CloudCluster:     m.cloudInstance.Name,
-		ImportClusterID:  m.importClusterID,
-		IgnorePreflights: m.ignorePreflights || m.flow.DryRun,
-		CommitMsg:        m.commitMsg,
-		PromptCommit:     false,
-	}
+	in := m.deployInput()
 	ctx := m.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if live {
 		lines := make(chan string, 256)
-		gate := newCommitGate()
+		var gate *commitGate
+		if !m.cloudBYOK() {
+			gate = newCommitGate()
+		}
 		m.opLogCh = lines
 		m.commitGate = gate
 		return m, tea.Batch(
@@ -975,15 +1022,7 @@ func (m Model) deployCmd() tea.Cmd {
 	if runner == nil {
 		runner = upbridge.DefaultRunner()
 	}
-	in := upbridge.DeployInput{
-		Quotas:           m.quota.review,
-		Cloud:            m.flow.Cloud,
-		CloudCluster:     m.cloudInstance.Name,
-		ImportClusterID:  m.importClusterID,
-		IgnorePreflights: m.ignorePreflights || m.flow.DryRun,
-		CommitMsg:        m.commitMsg,
-		PromptCommit:     false,
-	}
+	in := m.deployInput()
 	ctx := m.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -1004,6 +1043,11 @@ func (m Model) applyDeployDone(msg deployDoneMsg) (Model, tea.Cmd) {
 	m.opLogCh = nil
 	m.commitGate = nil
 	m.formInput.Blur()
+	m.replaceOperator = false
+	if m.cloudBYOK() && errors.Is(msg.err, console.ErrOperatorExists) {
+		m.mode, m.cursor = modeAffirmDeploy, 1 // default to keeping the current operator
+		return m, nil
+	}
 	if len(msg.steps) > 0 {
 		m.runSteps = msg.steps
 	}
@@ -1064,28 +1108,14 @@ func (m Model) beginRun() (Model, tea.Cmd) {
 	m.opLogFollow = true
 	m.opLogY = 0
 	m.importClusterID = ""
+	m.operator, m.replaceOperator = nil, false
 	m.mode = modeRunning
 
 	runner := m.runner
 	if runner == nil {
 		runner = upbridge.DefaultRunner()
 	}
-	in := upbridge.RunInput{
-		Flush: upbridge.FlushInput{
-			ProviderID:   m.provider.ID,
-			Values:       copyStringMap(m.formValues),
-			AppDomain:    m.appDomain,
-			Cloud:        m.flow.Cloud,
-			BucketPrefix: m.bucketPrefix,
-			PluralDNS:    m.pluralDNS,
-		},
-		Generate: upbridge.GenerateInput{
-			Cloud:            m.flow.Cloud,
-			CloudCluster:     m.cloudInstance.Name,
-			IgnorePreflights: m.ignorePreflights || m.flow.DryRun,
-		},
-		SkipFlush: m.alreadyInit,
-	}
+	in := m.runInput()
 	ctx := m.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -1098,12 +1128,8 @@ func (m Model) beginRun() (Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, m.runCmd())
 }
 
-func (m Model) runCmd() tea.Cmd {
-	runner := m.runner
-	if runner == nil {
-		runner = upbridge.DefaultRunner()
-	}
-	in := upbridge.RunInput{
+func (m Model) runInput() upbridge.RunInput {
+	return upbridge.RunInput{
 		Flush: upbridge.FlushInput{
 			ProviderID:   m.provider.ID,
 			Values:       copyStringMap(m.formValues),
@@ -1118,7 +1144,16 @@ func (m Model) runCmd() tea.Cmd {
 			IgnorePreflights: m.ignorePreflights || m.flow.DryRun,
 		},
 		SkipFlush: m.alreadyInit,
+		DryRun:    m.flow.DryRun,
 	}
+}
+
+func (m Model) runCmd() tea.Cmd {
+	runner := m.runner
+	if runner == nil {
+		runner = upbridge.DefaultRunner()
+	}
+	in := m.runInput()
 	ctx := m.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -1128,7 +1163,7 @@ func (m Model) runCmd() tea.Cmd {
 		res, err := runner.Run(ctx, in, func(step string) {
 			steps = append(steps, step)
 		})
-		return runDoneMsg{err: err, steps: steps, importClusterID: res.ImportClusterID}
+		return runDoneMsg{err: err, steps: steps, result: res}
 	}
 }
 
@@ -1140,7 +1175,8 @@ func (m Model) applyRunDone(msg runDoneMsg) (Model, tea.Cmd) {
 	if len(msg.steps) > 0 {
 		m.runSteps = msg.steps
 	}
-	m.importClusterID = msg.importClusterID
+	m.importClusterID = msg.result.ImportClusterID
+	m.operator = msg.result.Operator
 	m.runErr = msg.err
 	m.mode = modeDone
 	m.opLogFollow = true // jump to end so latest output is visible
@@ -1245,40 +1281,44 @@ func (m Model) updateSelectSCM(action keyAction, key tea.KeyPressMsg) (Model, te
 	return m, nil
 }
 
+func (m Model) backFromDomain() (Model, tea.Cmd) {
+	if m.scm.ID != "" {
+		m.mode = modeSelectSCM
+		m.cursor = 0
+		for i, s := range m.scms {
+			if s.ID == m.scm.ID {
+				m.cursor = i
+				break
+			}
+		}
+		return m, nil
+	}
+	// Affirm was shown this run — Esc returns there (ignore-continue or !inGit).
+	if m.gitAffirmOpen {
+		m.mode = modeSetupGit
+		m.cursor = 0
+		return m, nil
+	}
+	if m.alreadyInit {
+		m.mode = modeAlreadyInit
+		return m, nil
+	}
+	if !m.flow.Cloud {
+		return m.beginPluralSubdomain()
+	}
+	if len(m.formFields) > 0 {
+		m.mode = modeProviderForm
+		m.applyLoadFormField()
+		return m, nil
+	}
+	m.mode = modeSelectProvider
+	return m, nil
+}
+
 func (m Model) updateAppDomain(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch action {
 	case keyActionBack:
-		if m.scm.ID != "" {
-			m.mode = modeSelectSCM
-			m.cursor = 0
-			for i, s := range m.scms {
-				if s.ID == m.scm.ID {
-					m.cursor = i
-					break
-				}
-			}
-			return m, nil
-		}
-		// Affirm was shown this run — Esc returns there (ignore-continue or !inGit).
-		if m.gitAffirmOpen {
-			m.mode = modeSetupGit
-			m.cursor = 0
-			return m, nil
-		}
-		if m.alreadyInit {
-			m.mode = modeAlreadyInit
-			return m, nil
-		}
-		if !m.flow.Cloud {
-			return m.beginPluralSubdomain()
-		}
-		if len(m.formFields) > 0 {
-			m.mode = modeProviderForm
-			m.applyLoadFormField()
-			return m, nil
-		}
-		m.mode = modeSelectProvider
-		return m, nil
+		return m.backFromDomain()
 	case keyActionConfirm:
 		return m.confirmAppDomain()
 	case keyActionDown:
@@ -1301,18 +1341,10 @@ func (m Model) updateAppDomain(action keyAction, key tea.KeyPressMsg) (Model, te
 }
 
 func (m Model) updateAffirmDeploy(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
-	opts := affirmDeployOptions()
+	opts := m.affirmDeployOptions()
 	switch action {
 	case keyActionBack:
-		m.err = nil
-		m.mode = modeAppDomain
-		if m.domainIsSelect() {
-			m.formInput.Blur()
-		} else {
-			m.formInput.SetValue(m.appDomain)
-			m.formInput.Focus()
-		}
-		return m, nil
+		return m.chooseAffirmDeploy(false)
 	case keyActionUp:
 		if m.cursor > 0 {
 			m.cursor--
@@ -1342,7 +1374,7 @@ func (m Model) selectFlow(f upbridge.Flow) (Model, tea.Cmd) {
 	m.flow = f
 	m.err, m.ignorePreflights, m.cursor = nil, false, 0
 	m.instances, m.cloudInstance = nil, upbridge.ConsoleInstance{}
-	m.alreadyInit, m.appDomainConfigured = false, false
+	m.alreadyInit, m.appDomainConfigured, m.domainPrompted = false, false, false
 	m.provider, m.scm = upbridge.Provider{}, upbridge.SCMProvider{}
 	m.bucketPrefix, m.pluralDNS, m.appDomain, m.scmRepo, m.probeWarn = "", "", "", "", ""
 	m.formValues, m.formFields = nil, nil
@@ -1674,8 +1706,21 @@ func (m Model) submitProviderForm() (Model, tea.Cmd) {
 			m.applyLoadFormField()
 			return m, nil
 		}
+		if field.Key == "kubeconfig" {
+			path, err := upbridge.KubeconfigPath(m.formValues[field.Key])
+			if err != nil {
+				m.err = err
+				m.formIndex = i
+				m.applyLoadFormField()
+				return m, nil
+			}
+			m.formValues[field.Key] = path
+		}
 	}
 	m.err = nil
+	if m.alreadyInit && m.cloudBYOK() {
+		return m.beginAppDomain()
+	}
 	if m.flow.DryRun {
 		return m.beginAfterPreflight()
 	}
@@ -1801,14 +1846,18 @@ func (m Model) confirmPluralSubdomain() (Model, tea.Cmd) {
 		m.err = err
 		return m, nil
 	}
-	register := m.registerDomain
-	if register == nil {
-		register = upbridge.RegisterPluralDomain
-	}
-	full, err := register(sub)
-	if err != nil {
-		m.err = err
-		return m, nil
+	full := upbridge.PluralDomain(sub)
+	if !m.flow.DryRun {
+		register := m.registerDomain
+		if register == nil {
+			register = upbridge.RegisterPluralDomain
+		}
+		var err error
+		full, err = register(sub)
+		if err != nil {
+			m.err = err
+			return m, nil
+		}
 	}
 	m.pluralDNS = full
 	m.err = nil
@@ -1889,20 +1938,18 @@ func (m Model) applySCMDone(msg scmDoneMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) afterGitReady() (Model, tea.Cmd) {
-	// CLI handleUp: after init → askAppDomain (unless dry-run) → Affirm deploy.
 	if m.flow.DryRun {
-		m.mode = modeSelected
-		return m, nil
+		return m.beginPlan()
 	}
 	return m.beginAppDomain()
 }
 
 func (m Model) beginAppDomain() (Model, tea.Cmd) {
 	if skip, ok := utils.GetEnvBoolValue("PLURAL_UP_SKIP_APP_DOMAIN"); ok && skip {
-		return m.beginAffirmDeploy()
+		return m.beginPlan()
 	}
 	if m.appDomainConfigured || strings.TrimSpace(m.appDomain) != "" {
-		return m.beginAffirmDeploy()
+		return m.beginPlan()
 	}
 	m.mode = modeAppDomain
 	m.appDomain = ""
@@ -1969,8 +2016,9 @@ func (m Model) applyDomain(msg domainMsg) (Model, tea.Cmd) {
 			m.domainNote = msg.err.Error()
 		}
 		m.appDomain = ""
-		return m.beginAffirmDeploy()
+		return m.beginPlan()
 	}
+	m.domainPrompted = true
 	if msg.text || len(msg.options) == 0 {
 		m.domainOpts = nil
 		m.formInput.Focus()
@@ -2004,7 +2052,7 @@ func (m Model) confirmAppDomain() (Model, tea.Cmd) {
 		m.err = err
 		return m, nil
 	}
-	return m.beginAffirmDeploy()
+	return m.beginPlan()
 }
 
 func (m Model) persistAppDomainChoice(domain string) error {
@@ -2017,27 +2065,26 @@ func (m Model) persistAppDomainChoice(domain string) error {
 	return nil
 }
 
-func (m Model) beginAffirmDeploy() (Model, tea.Cmd) {
-	// CLI skips AffirmUp when --cloud.
-	if m.flow.Cloud {
-		m.mode = modeSelected
-		m.err = nil
-		return m, nil
-	}
-	m.mode = modeAffirmDeploy
-	m.cursor = 0 // Yes
+func (m Model) beginPlan() (Model, tea.Cmd) {
+	m.mode = modeSelected
 	m.err = nil
 	return m, nil
 }
 
 func (m Model) chooseAffirmDeploy(yes bool) (Model, tea.Cmd) {
 	if !yes {
-		m.err = fmt.Errorf("cancelled deploy")
+		m.mode = modeDone
 		return m, nil
 	}
-	m.err = nil
-	m.mode = modeSelected
-	return m, nil
+	m.replaceOperator = m.cloudBYOK()
+	return m.checkQuotasOrDeploy()
+}
+
+func (m Model) checkQuotasOrDeploy() (Model, tea.Cmd) {
+	if m.needsQuotas() {
+		return m.beginQuotas(0)
+	}
+	return m.beginDeploy()
 }
 
 func scmShortcut(id string) string {

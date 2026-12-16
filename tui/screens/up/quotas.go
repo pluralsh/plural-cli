@@ -58,7 +58,7 @@ func (m Model) deployHint() string {
 	case m.provider.ID == "byok":
 		return "Using your existing cluster. Cloud quotas do not apply."
 	case m.ignorePreflights:
-		return "Quota checks disabled. Press Enter to deploy without checking limits."
+		return "Quota checks are disabled. Deployment will skip limit checks."
 	default:
 		return "Review cloud quotas before deploying. This check is read-only."
 	}

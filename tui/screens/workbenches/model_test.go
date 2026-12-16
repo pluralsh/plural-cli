@@ -16,6 +16,8 @@ import (
 )
 
 type fakeLoader struct {
+	after     string
+	query     string
 	page      workbenchesbridge.Page
 	detail    workbenchesbridge.Detail
 	gotJob    string
@@ -23,7 +25,11 @@ type fakeLoader struct {
 	result    workbenchesbridge.PromptResult
 }
 
-func (f *fakeLoader) List(context.Context, *string, string) (workbenchesbridge.Page, error) {
+func (f *fakeLoader) List(_ context.Context, after *string, query string) (workbenchesbridge.Page, error) {
+	f.after, f.query = "", query
+	if after != nil {
+		f.after = *after
+	}
 	return f.page, nil
 }
 func (f *fakeLoader) Get(context.Context, string) (workbenchesbridge.Detail, error) {
@@ -32,6 +38,41 @@ func (f *fakeLoader) Get(context.Context, string) (workbenchesbridge.Detail, err
 func (f *fakeLoader) FollowUp(_ context.Context, jobID, prompt string, _ time.Duration) (workbenchesbridge.PromptResult, error) {
 	f.gotJob, f.gotPrompt = jobID, prompt
 	return f.result, nil
+}
+
+func TestJobPageKeysAndFollowUpSelection(t *testing.T) {
+	first := workbenchesbridge.Page{
+		Items: make([]workbenchesbridge.Summary, 10), EndCursor: "ten", HasNext: true,
+	}
+	loader := &fakeLoader{page: first}
+	model := listed(t, loader)
+	if !strings.Contains(model.View(80, 24), "n next") {
+		t.Fatal("a full page hid the next-page shortcut")
+	}
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	model, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if cmd == nil {
+		t.Fatal("page down did not request the next jobs")
+	}
+	loader.page = workbenchesbridge.Page{Items: []workbenchesbridge.Summary{{ID: "eleven"}, {ID: "twelve"}}}
+	model, _ = model.Update(cmd())
+	if loader.after != "ten" || model.cursor != 0 || !strings.Contains(model.View(80, 24), "p previous") {
+		t.Fatalf("next page after %q, cursor %d:\n%s", loader.after, model.cursor, model.View(80, 24))
+	}
+	model, _ = model.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	follow, _ := model.Update(tea.KeyPressMsg{Code: 'f'})
+	if follow.detail.ID != "twelve" {
+		t.Fatalf("follow-up targeted %q", follow.detail.ID)
+	}
+	model, cmd = model.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if cmd == nil {
+		t.Fatal("page up did not request the previous jobs")
+	}
+	loader.page = first
+	model, _ = model.Update(cmd())
+	if loader.after != "" || model.cursor != 0 {
+		t.Fatalf("previous page after %q, cursor %d", loader.after, model.cursor)
+	}
 }
 
 func TestJobDetailScrollsPrompt(t *testing.T) {

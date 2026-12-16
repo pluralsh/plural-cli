@@ -2,6 +2,8 @@ package access
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -73,6 +75,66 @@ func TestFirstRunCanSkipConsoleAndReturnToWelcome(t *testing.T) {
 	}
 }
 
+func TestAccessClearsPreviousErrorWhenChangingProfilesOrRetrying(t *testing.T) {
+	manager := &fakeManager{snapshot: accessbridge.Snapshot{State: accessbridge.State{
+		Profiles: []accessbridge.Profile{{ID: "app-a"}, {ID: "app-b"}},
+	}}}
+	m := loadedModel(t, manager)
+	m, _ = m.Update(changedMsg{err: errors.New("previous failure")})
+	if !strings.Contains(m.View(100, 30), "previous failure") {
+		t.Fatal("the current failure should be visible")
+	}
+	for _, key := range []tea.KeyPressMsg{
+		{Code: tea.KeyDown}, {Code: tea.KeyTab}, {Code: tea.KeyEnter},
+		{Code: 'r', Text: "r"}, {Code: 'n', Text: "n"}, {Code: tea.KeyEsc},
+	} {
+		next, _ := m.Update(key)
+		if next.err != nil || strings.Contains(next.View(100, 30), "previous failure") {
+			t.Errorf("previous failure persisted after %s", key.Keystroke())
+		}
+		if next.cancel != nil {
+			next.cancel()
+		}
+	}
+}
+
+func TestLongProfilePanelsKeepBothLinesOfSelectionVisible(t *testing.T) {
+	manager := &fakeManager{}
+	state := &manager.snapshot.State
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("item-%d", i)
+		state.Profiles = append(state.Profiles, accessbridge.Profile{ID: id, Name: "app-" + id, Email: id + "@example.com"})
+		state.ConsoleProfiles = append(state.ConsoleProfiles, accessbridge.ConsoleProfile{ID: id, Name: "console-" + id, URL: "https://" + id + ".example.com"})
+	}
+	for _, width := range []int{80, 131} {
+		m := loadedModel(t, manager)
+		m, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		for i := 0; i < 10; i++ {
+			view := normalizeGoldenView(m.View(width, 24))
+			assertGoldenDimensions(t, view, width, 24)
+			if !strings.Contains(view, "› "+state.Profiles[i].Name) || !strings.Contains(view, state.Profiles[i].Email) {
+				t.Fatalf("App profile %d hidden:\n%s", i, view)
+			}
+			if i != 9 {
+				m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			}
+		}
+		_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		cmd()
+		m, _ = m.Update(tea.MouseWheelMsg{X: width - 10, Y: 5, Button: tea.MouseWheelDown})
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+		view := m.View(width, 24)
+		if m.appCursor != 9 || !strings.Contains(view, "› console-item-4") || !strings.Contains(view, state.ConsoleProfiles[4].URL) {
+			t.Fatalf("Console selection or App position lost:\n%s", view)
+		}
+		_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		cmd()
+		if manager.activatedApp != "item-9" || manager.activatedConsole != "item-4" {
+			t.Fatal("activated a different profile from the visible selection")
+		}
+	}
+}
+
 func TestPanelsActivateIndependently(t *testing.T) {
 	manager := &fakeManager{snapshot: accessbridge.Snapshot{State: accessbridge.State{
 		Profiles: []accessbridge.Profile{{ID: "app-a"}, {ID: "app-b"}}, ActiveProfileID: "app-a",
@@ -114,6 +176,93 @@ func TestServiceAccountPickerCreatesSessionAction(t *testing.T) {
 	cmd()
 	if manager.impersonated != "deploy@example.com" {
 		t.Fatalf("impersonated = %q", manager.impersonated)
+	}
+}
+
+func accountPicker(t *testing.T, count, height int) (Model, *fakeManager) {
+	t.Helper()
+	manager := &fakeManager{}
+	model := loadedModel(t, manager)
+	model, _ = model.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+	accounts := make([]accessbridge.ServiceAccount, count)
+	for i := range accounts {
+		accounts[i].Email = fmt.Sprintf("account-%02d@example.com", i)
+	}
+	model, _ = model.Update(accountsMsg{accounts: accounts})
+	return model, manager
+}
+
+func TestAccountPickerScrollsToSelectedIdentity(t *testing.T) {
+	m, manager := accountPicker(t, 100, 24)
+	for i := 0; i < 100; i++ {
+		view := normalizeGoldenView(m.View(80, 24))
+		assertGoldenDimensions(t, view, 80, 24)
+		if !strings.Contains(view, fmt.Sprintf("› account-%02d@example.com", i)) {
+			t.Fatalf("selection %d scrolled out of view:\n%s", i, view)
+		}
+		if i < 99 {
+			m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		}
+	}
+	if manager.impersonated != "" {
+		t.Fatal("scrolling activated an identity")
+	}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cmd()
+	if manager.impersonated != "account-99@example.com" {
+		t.Fatalf("activated %q instead of the visible selection", manager.impersonated)
+	}
+}
+
+func TestAccountPickerNavigationAndResize(t *testing.T) {
+	m, manager := accountPicker(t, 100, 24)
+	check := func(msg tea.Msg, want int) {
+		t.Helper()
+		var cmd tea.Cmd
+		m, cmd = m.Update(msg)
+		view := normalizeGoldenView(m.View(80, m.height))
+		assertGoldenDimensions(t, view, 80, m.height)
+		if cmd != nil || m.accountCursor != want ||
+			!strings.Contains(view, fmt.Sprintf("› account-%02d@example.com", want)) ||
+			!strings.Contains(view, fmt.Sprintf("%d of 100", want+1)) {
+			t.Fatalf("after %v expected visible selection %d, got %d:\n%s", msg, want, m.accountCursor, view)
+		}
+	}
+	check(tea.MouseWheelMsg{Button: tea.MouseWheelUp}, 0)
+	check(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, 1)
+	check(tea.KeyPressMsg{Code: tea.KeyPgDown}, 16)
+	check(tea.WindowSizeMsg{Width: 80, Height: 34}, 16)
+	check(tea.KeyPressMsg{Code: tea.KeyPgDown}, 41)
+	check(tea.KeyPressMsg{Code: tea.KeyPgUp}, 16)
+	check(tea.KeyPressMsg{Code: tea.KeyEnd}, 99)
+	check(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, 99)
+	check(tea.WindowSizeMsg{Width: 80, Height: 24}, 99)
+	check(tea.MouseWheelMsg{Button: tea.MouseWheelUp}, 98)
+	check(tea.KeyPressMsg{Code: tea.KeyHome}, 0)
+	check(tea.KeyPressMsg{Code: 'k', Text: "k"}, 99)
+	check(tea.KeyPressMsg{Code: 'j', Text: "j"}, 0)
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.AccountPickerOpen() || manager.impersonated != "" {
+		t.Fatal("Esc should leave the picker without activating a service account")
+	}
+}
+
+func TestAccountPickerEmptyAndBusyIgnoreScrolling(t *testing.T) {
+	for _, count := range []int{0, 20} {
+		m, _ := accountPicker(t, count, 24)
+		m.loading = count > 0
+		for _, msg := range []tea.Msg{
+			tea.MouseWheelMsg{Button: tea.MouseWheelDown}, tea.KeyPressMsg{Code: tea.KeyEnd},
+			tea.KeyPressMsg{Code: tea.KeyPgDown}, tea.KeyPressMsg{Code: tea.KeyEnter},
+		} {
+			next, cmd := m.Update(msg)
+			if next.accountCursor != 0 || cmd != nil {
+				t.Fatalf("unexpected action for %v with %d accounts", msg, count)
+			}
+		}
+		if count == 0 && !strings.Contains(m.View(80, 24), "No service accounts available") {
+			t.Fatal("missing empty state")
+		}
 	}
 }
 

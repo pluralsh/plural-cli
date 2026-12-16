@@ -128,8 +128,6 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	}
 	ctx.IgnorePreflights(c.Bool("ignore-preflights") || dryRun)
 
-	byok := ctx.Provider.Name() == api.BYOK
-
 	if cloud {
 		id, err := getCluster(cd)
 		if err != nil {
@@ -138,13 +136,10 @@ func (p *Plural) handleUp(c *cli.Context) error {
 
 		ctx.ImportCluster = lo.ToPtr(id)
 		ctx.CloudCluster = name
-		if byok {
-			if err := p.InitConsoleClient("", ""); err != nil {
-				return err
-			}
-			if err := p.ReinstallOperator(c, lo.ToPtr(id), nil, ""); err != nil {
-				return err
-			}
+		if ctx.Provider.Name() == api.BYOK {
+			// Cloud BYOK has no bootstrap or Terraform step. Installing the
+			// operator is the entire deployment, including on an existing repo.
+			return p.cloudBYOK(c, id)
 		}
 	}
 
@@ -182,13 +177,23 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	}
 
 	utils.Success("Finished setting up your management cluster!\n")
-	if byok && cloud {
-		utils.Highlight("Since you're using BYOK, be sure to complete setup of your management cluster\n")
-		utils.Highlight("IMPORTANT: You'll need to configure IAM permissions for the plrl-deploy-operator/stacks service account.\n")
-		utils.Highlight("This is no longer handled automatically. See the terraform example in the docs for the required IAM policy.\n")
+	utils.Highlight("Feel free to use terraform as you normally would, and leverage the gitops setup we've generated in the bootstrap/ subfolder\n")
+	return nil
+}
+
+func (p *Plural) cloudBYOK(c *cli.Context, id string) error {
+	if c.Bool("dry-run") {
+		utils.Success("Cloud BYOK dry run finished. No deployment operator was installed.\n")
 		return nil
 	}
-	utils.Highlight("Feel free to use terraform as you normally would, and leverage the gitops setup we've generated in the bootstrap/ subfolder\n")
+	if err := p.InitConsoleClient("", ""); err != nil {
+		return err
+	}
+	if err := p.ReinstallOperator(c, &id, nil, ""); err != nil {
+		return err
+	}
+	utils.Highlight("Configure IAM permissions for the plrl-deploy-operator/stacks service account.\n")
+	utils.Highlight("See the Terraform example in the docs for the required IAM policy.\n")
 	return nil
 }
 

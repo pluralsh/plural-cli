@@ -2,6 +2,7 @@ package up
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,69 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/api"
 	"github.com/pluralsh/plural-cli/pkg/manifest"
 )
+
+func TestCloudBYOKPreparesThenInstalls(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	path := filepath.Join(dir, "selected")
+	data := `apiVersion: v1
+kind: Config
+current-context: local-dev
+contexts:
+- name: local-dev
+  context: {cluster: selected, user: local-user}
+users:
+- name: local-user
+  user: {token: test-only}
+clusters:
+- name: selected
+  cluster: {server: https://kube.example.test}
+`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	failure := errors.New("installation failed")
+	runner := LiveRunner{installOperator: func(_ context.Context, id, file, kubeContext string, replace bool) error {
+		calls++
+		if id != "mgmt-id" || file != path || kubeContext != "local-dev" || replace {
+			t.Fatalf("unexpected operator target %q %q %q %v", id, file, kubeContext, replace)
+		}
+		return failure
+	}}
+	in := RunInput{
+		Flush:    FlushInput{Cloud: true, ProviderID: api.BYOK, Values: map[string]string{"cluster": "demo", "kubeconfig": path}},
+		Generate: GenerateInput{Cloud: true, ImportClusterID: "mgmt-id"},
+	}
+	res, err := runner.Run(t.Context(), in, nil)
+	if err != nil || res.Operator == nil || calls != 0 {
+		t.Fatalf("preparing workspace: %v, target=%v, calls=%d", err, res.Operator, calls)
+	}
+	pm, err := manifest.FetchProject()
+	if err != nil || pm.Context["kubeconfig"] != nil {
+		t.Fatalf("Cloud BYOK should keep credentials out of workspace.yaml: %v", err)
+	}
+	deploy := DeployInput{Cloud: true, ImportClusterID: res.ImportClusterID, Operator: res.Operator,
+		PromptCommit: true, CommitPrompt: func() string { t.Fatal("unexpected commit"); return "" }}
+	if err := runner.Deploy(t.Context(), deploy, nil); !errors.Is(err, failure) || calls != 1 {
+		t.Fatalf("operator error was lost: %v, calls=%d", err, calls)
+	}
+	in.SkipFlush, in.DryRun = true, true
+	in.Flush.Values = nil
+	res, err = runner.Run(t.Context(), in, nil)
+	if err != nil || res.Operator != nil || calls != 1 {
+		t.Fatalf("dry run: %v, target=%v, calls=%d", err, res.Operator, calls)
+	}
+	deploy.Operator = nil
+	if err := runner.Deploy(t.Context(), deploy, nil); err == nil || calls != 1 {
+		t.Fatalf("unexpected success without an operator target: %v, calls=%d", err, calls)
+	}
+	in.DryRun = false
+	if _, err := runner.Run(t.Context(), in, nil); err == nil {
+		t.Fatal("an existing workspace must require a local kubeconfig")
+	}
+}
 
 func TestFlushWorkspaceRequiresValues(t *testing.T) {
 	err := FlushWorkspace(context.Background(), FlushInput{ProviderID: "aws"})

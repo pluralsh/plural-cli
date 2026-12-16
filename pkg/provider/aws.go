@@ -334,25 +334,26 @@ func AWSHostedZones(ctx context.Context, region string) ([]string, error) {
 }
 
 func (aws *AWSProvider) testIamPermissions() error {
+	missing, err := aws.checkIAMPermissions()
+	for _, permission := range missing {
+		provUtils.FailedPermission(permission)
+	}
+	return err
+}
+
+// checkIAMPermissions leaves terminal output to the calling interface.
+func (aws *AWSProvider) checkIAMPermissions() ([]string, error) {
 	checker, err := aws.Permissions()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	missing, err := checker.MissingPermissions()
-	if err != nil {
-		return err
+	if err != nil || len(missing) == 0 {
+		return nil, err
 	}
 
-	if len(missing) == 0 {
-		return nil
-	}
-
-	for _, missed := range missing {
-		provUtils.FailedPermission(missed)
-	}
-
-	return fmt.Errorf("you do not meet all required iam permissions to deploy an eks cluster: %s, this is not necessarily a full list, we recommend using as close to AdministratorAccess as possible to run plural", strings.Join(missing, ","))
+	return missing, fmt.Errorf("you do not meet all required iam permissions to deploy an eks cluster: %s, this is not necessarily a full list, we recommend using as close to AdministratorAccess as possible to run plural", strings.Join(missing, ","))
 }
 
 func getAWSProfileName() string {

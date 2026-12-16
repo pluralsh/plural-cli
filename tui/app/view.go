@@ -49,6 +49,12 @@ func (m Model) View() tea.View {
 	view := tea.NewView(content)
 	view.AltScreen = true
 	view.WindowTitle = windowTitle
+	if m.route == navigation.Access && m.access.MouseEnabled() ||
+		m.route == navigation.Edge && m.edge.MouseEnabled() ||
+		m.route == navigation.Agents && m.agents.MouseEnabled() ||
+		m.route == navigation.Workbenches && m.workbenches.MouseEnabled() {
+		view.MouseMode = tea.MouseModeCellMotion
+	}
 	if m.theme.Color {
 		view.BackgroundColor = m.theme.Colors.Background
 		view.ForegroundColor = m.theme.Colors.Text

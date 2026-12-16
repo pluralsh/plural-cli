@@ -69,6 +69,9 @@ func (m Model) headerStatus() string {
 	case modeSelected:
 		return m.headerSelected()
 	case modeRunning:
+		if m.cloudBYOK() {
+			return m.theme.Muted.Render("preparing workspace…")
+		}
 		return m.theme.Muted.Render("generating workspace files…")
 	case modeDone:
 		return m.headerDone()
@@ -104,6 +107,9 @@ func (m Model) headerDone() string {
 	if m.runErr != nil {
 		return m.theme.Danger.Render("failed")
 	}
+	if m.cloudBYOK() {
+		return m.theme.Success.Render("prepared")
+	}
 	return m.theme.Success.Render("generated")
 }
 
@@ -114,7 +120,7 @@ func (m Model) headerComplete() string {
 	return m.theme.Success.Render("deployed")
 }
 
-func (m Model) viewPlan(width int) (string, string) {
+func (m Model) viewPlan(width, height int) (string, string) {
 	lines := []string{
 		m.theme.Success.Render("✓ Review your workspace settings"),
 		"",
@@ -174,26 +180,32 @@ func (m Model) viewPlan(width int) (string, string) {
 	if !m.flow.DryRun {
 		lines = append(lines, "App domain   "+domain)
 	}
-	next := m.planNextHint()
 	lines = append(lines,
 		"",
 		m.theme.Muted.Render("Equivalent CLI"),
 		"  "+m.cli(),
-		"",
-		m.theme.Muted.Render(next),
 	)
-	help := "enter run · esc back · ctrl+c quit"
+	help := "enter generate files · esc back · ctrl+c quit"
+	if m.cloudBYOK() {
+		help = "enter prepare workspace · esc back · ctrl+c quit"
+	}
 	if m.err != nil {
 		lines = append(lines, "", m.theme.Danger.Render(m.err.Error()))
+	} else {
+		lines = append(lines, "", m.theme.Muted.Render(m.planNextHint()))
 	}
-	return page.Panel(m.theme, "Plan", lines, width, 18, true), help
+	panelH := min(height-5, max(18, len(lines)+2))
+	return page.Panel(m.theme, "Plan", lines, width, panelH, true), help
 }
 
 func (m Model) planNextHint() string {
-	if m.flow.DryRun {
-		return "Press Enter to generate files without deploying."
+	if m.cloudBYOK() {
+		if m.flow.DryRun {
+			return "Prepare the workspace only. The operator will not be installed."
+		}
+		return "Press Enter to review the Kubernetes context before installation."
 	}
-	return "Press Enter to generate files. You can review them before deploying."
+	return "Press Enter to download bootstrap and generate files without deploying."
 }
 
 func (m Model) bodyAndHelp(width, height int) (string, string) {
@@ -203,7 +215,7 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 	case modeSignIn, modeWorkspace:
 		return m.viewStartup(width)
 	case modeSelected:
-		return m.viewPlan(width)
+		return m.viewPlan(width, height)
 	case modeRunning:
 		return m.viewGenerating(width, height)
 	case modeDone:
@@ -257,32 +269,40 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 
 func (m Model) viewGenerating(width, height int) (string, string) {
 	panelH, logN := logPanelBudget(height, 4)
-	lines := []string{
-		m.spinner.View() + " " + m.theme.Muted.Render("Generating workspace files…"),
-		"",
+	title, status := "Generating", "Generating workspace files…"
+	detail := "Downloading pluralsh/bootstrap and generating Terraform and Helm files."
+	switch {
+	case m.cloudBYOK():
+		title, status = "Cloud BYOK", "Preparing the workspace…"
+		detail = "Finding the management cluster in your Console."
+	case m.flow.DryRun:
+		detail = "Generating files without deploying."
 	}
-	if m.flow.DryRun {
-		lines = append(lines,
-			m.theme.Muted.Render("Generating files without deploying."),
-			"",
-		)
-	} else {
-		lines = append(lines,
-			m.theme.Muted.Render("Terraform / generation output streams below (TUI stays open)."),
-			"",
-		)
-	}
+	lines := make([]string, 0, 4+logN)
+	lines = append(lines, m.spinner.View()+" "+m.theme.Muted.Render(status), "", m.theme.Muted.Render(detail), "")
 	lines = append(lines, m.opLogLines(logN, width)...)
-	return page.Panel(m.theme, "Generating", lines, width, panelH, true), "↑/↓ · pgup/pgdn scroll · end follow"
+	return page.Panel(m.theme, title, lines, width, panelH, true), "↑/↓ · pgup/pgdn scroll · end follow"
+}
+
+func (m Model) operatorContext(width int) string {
+	target := formValue(m.formValues, "cluster")
+	if m.operator != nil {
+		target = m.operator.Context
+	}
+	return "Kubernetes context  " + ansi.Truncate(ansi.Strip(target), max(1, width-24), "…")
 }
 
 func (m Model) viewGenerateDone(width, height int) (string, string) {
 	panelH, logN := logPanelBudget(height, 6)
 	lines := []string{}
+	title, failure := "Generate complete", "Generate failed — scroll logs below, then esc to Plan"
+	if m.cloudBYOK() {
+		title, failure = "Cloud BYOK", "Workspace preparation failed — esc to Plan"
+	}
 	switch {
 	case m.runErr != nil:
 		lines = append(lines,
-			m.theme.Danger.Render("Generate failed — scroll logs below, then esc to Plan"),
+			m.theme.Danger.Render(failure),
 			m.theme.Danger.Render(truncate(m.runErr.Error(), max(20, width-4))),
 			"",
 		)
@@ -290,6 +310,15 @@ func (m Model) viewGenerateDone(width, height int) (string, string) {
 		lines = append(lines,
 			m.theme.Success.Render("✓ Dry-run finished without deploying."),
 			m.theme.Muted.Render("Scroll logs below · esc returns to Plan"),
+			"",
+		)
+	case m.cloudBYOK():
+		lines = append(lines, m.theme.Success.Render("✓ Workspace ready"), m.operatorContext(width),
+			m.theme.Muted.Render("Press Enter to install the deployment operator on this cluster."))
+	case !m.flow.Cloud:
+		lines = append(lines,
+			m.theme.Success.Render("✓ Finished generating the repo"),
+			m.theme.Muted.Render("Review the Terraform and Helm files before confirming deployment."),
 			"",
 		)
 	default:
@@ -304,21 +333,32 @@ func (m Model) viewGenerateDone(width, height int) (string, string) {
 	lines = append(lines, m.opLogLines(logN, width)...)
 	help := "↑/↓ scroll · e export · esc plan"
 	if m.runErr == nil && !m.flow.DryRun {
-		help = "↑/↓ scroll · e export · enter deploy · esc plan"
-		if m.needsQuotas() {
+		switch {
+		case m.cloudBYOK():
+			help = "↑/↓ scroll · e export · enter install operator · esc plan"
+		case !m.flow.Cloud:
+			help = "↑/↓ scroll · e export · enter review deployment · esc plan"
+		case m.needsQuotas():
 			help = "↑/↓ scroll · e export · enter check quotas · esc plan"
+		default:
+			help = "↑/↓ scroll · e export · enter deploy · esc plan"
 		}
 	}
-	return page.Panel(m.theme, "Generate complete", lines, width, panelH, true), help
+	return page.Panel(m.theme, title, lines, width, panelH, true), help
 }
 
 func (m Model) viewDeploying(width, height int) (string, string) {
 	panelH, logN := logPanelBudget(height, 4)
+	status := "Running Deploy (terraform / import / apps)…"
+	detail := "Terraform output streams below. Commit is prompted after mgmt apply."
+	if m.cloudBYOK() {
+		status, detail = "Installing the deployment operator…", m.operatorContext(width)
+	}
 	lines := make([]string, 0, 4+logN)
 	lines = append(lines,
-		m.spinner.View()+" "+m.theme.Muted.Render("Running Deploy (terraform / import / apps)…"),
+		m.spinner.View()+" "+m.theme.Muted.Render(status),
 		"",
-		m.theme.Muted.Render("Terraform output streams below. Commit is prompted after mgmt apply."),
+		m.theme.Muted.Render(detail),
 		"",
 	)
 	lines = append(lines, m.opLogLines(logN, width)...)
@@ -342,14 +382,23 @@ func (m Model) viewDeployCommit(width, height int) (string, string) {
 
 func (m Model) viewDeployComplete(width, height int) (string, string) {
 	panelH, logN := logPanelBudget(height, 6)
+	title := "Deploy complete"
 	lines := []string{}
-	if m.deployErr != nil {
+	switch {
+	case m.deployErr != nil:
+		title = "Deploy failed"
 		lines = append(lines,
 			m.theme.Danger.Render("Deploy failed — scroll logs below, then esc to retry"),
 			m.theme.Danger.Render(truncate(m.deployErr.Error(), max(20, width-4))),
 			"",
 		)
-	} else {
+	case m.cloudBYOK():
+		lines = append(lines,
+			m.theme.Success.Render("✓ Deployment operator installed"),
+			m.theme.Muted.Render("Configure IAM permissions for the service account"),
+			"plrl-deploy-operator/stacks",
+		)
+	default:
 		lines = append(lines,
 			m.theme.Success.Render("✓ Finished setting up your management cluster!"),
 			m.theme.Muted.Render("Scroll logs below · esc back"),
@@ -359,7 +408,7 @@ func (m Model) viewDeployComplete(width, height int) (string, string) {
 	lines = append(lines, m.opLogExportHint(width))
 	lines = append(lines, m.opLogScrollHint(width))
 	lines = append(lines, m.opLogLines(logN, width)...)
-	return page.Panel(m.theme, "Deploy complete", lines, width, panelH, true), "↑/↓ scroll · e export · esc back"
+	return page.Panel(m.theme, title, lines, width, panelH, true), "↑/↓ scroll · e export · esc back"
 }
 
 func (m Model) viewLoadInstances(width int) (string, string) {
@@ -451,17 +500,25 @@ func (m Model) viewSetupGit(width int) (string, string) {
 }
 
 func (m Model) viewAffirmDeploy(width int) (string, string) {
-	lines := []string{
-		m.theme.Muted.Render("Are you ready to set up your initial management cluster?"),
-		m.theme.Muted.Render("You can check the generated Terraform and Helm files first."),
-		m.theme.Muted.Render("You can review the plan before deploying."),
+	options := m.affirmDeployLines(width)
+	if m.cloudBYOK() {
+		lines := make([]string, 0, 5+len(options))
+		lines = append(lines, m.operatorContext(width), "Console             "+m.cloudInstance.Name, "",
+			"A deployment operator is already installed. Replace it?", "")
+		lines = append(lines, options...)
+		return page.Panel(m.theme, "Replace deployment operator?", lines, width, 14, true), "↑/↓ select · y/n · enter choose · esc keep existing"
+	}
+	lines := make([]string, 0, 6+len(options))
+	lines = append(lines,
+		"Provider    "+m.provider.Title,
+		"Cluster     "+formValue(m.formValues, "cluster"),
 		"",
-	}
-	lines = append(lines, m.affirmDeployLines(width)...)
-	if m.err != nil {
-		lines = append(lines, "", m.theme.Danger.Render(m.err.Error()))
-	}
-	return page.Panel(m.theme, "Deploy", lines, width, 14, true), "↑/↓ · y/n · enter · esc domain"
+		"Are you ready to set up your management cluster?",
+		m.theme.Muted.Render(m.deployHint()),
+		"",
+	)
+	lines = append(lines, options...)
+	return page.Panel(m.theme, "Confirm deployment", lines, width, 14, true), "↑/↓ select · y/n · enter choose · esc generation logs"
 }
 
 func (m Model) viewIgnoreContinue(width int) (string, string) {
@@ -504,9 +561,13 @@ func (m Model) viewAlreadyInit(width int) (string, string) {
 }
 
 func (m Model) viewEnsuringInit(width int) (string, string) {
+	detail := "Checking Plural DNS, the Git branch and .gitignore."
+	if m.flow.DryRun {
+		detail = "Checking the Git branch and .gitignore. DNS registration is skipped."
+	}
 	lines := []string{
-		m.spinner.View() + " " + m.theme.Muted.Render("Checking domain…"),
-		m.theme.Muted.Render("Checking Plural DNS, the Git branch and .gitignore."),
+		m.spinner.View() + " " + m.theme.Muted.Render("Checking workspace…"),
+		m.theme.Muted.Render(detail),
 	}
 	return page.Panel(m.theme, "Workspace check", lines, width, 10, true), "please wait"
 }
@@ -526,9 +587,13 @@ func (m Model) viewBucketPrefix(width int) (string, string) {
 }
 
 func (m Model) viewPluralSubdomain(width int) (string, string) {
+	hint := "Press Enter to register this subdomain with Plural."
+	if m.flow.DryRun {
+		hint = "Dry run uses this subdomain locally and skips DNS registration."
+	}
 	lines := []string{
 		m.theme.Muted.Render(upbridge.PluralSubdomainPrompt),
-		m.theme.Muted.Render("Press Enter to register this subdomain with Plural."),
+		m.theme.Muted.Render(hint),
 		"",
 		"› Subdomain",
 		"  " + m.formInput.View(),
@@ -749,7 +814,9 @@ func (m Model) formView(width int) (string, string) {
 		lines = append(lines, "", m.theme.Danger.Render(m.err.Error()))
 	}
 	help := "↑/↓ · enter next/done · esc providers"
-	if m.currentIsSelect() {
+	if m.alreadyInit && m.cloudBYOK() {
+		help = "enter use local kubeconfig · esc workspace"
+	} else if m.currentIsSelect() {
 		help = "↑/↓ options · enter select · esc providers"
 	}
 	return page.Panel(m.theme, "Provider setup", lines, width, 18, true), help
@@ -897,7 +964,7 @@ func (m Model) instanceLines(width int) []string {
 }
 
 func (m Model) affirmDeployLines(width int) []string {
-	opts := affirmDeployOptions()
+	opts := m.affirmDeployOptions()
 	lines := make([]string, 0, len(opts))
 	for i, opt := range opts {
 		cursor := "  "

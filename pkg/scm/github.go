@@ -3,6 +3,8 @@ package scm
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"time"
 
 	"github.com/AlecAivazis/survey/v2"
@@ -17,12 +19,32 @@ type Github struct {
 	Client *github.Client
 }
 
-func (gh *Github) Init() error {
-	flow := &oauth.Flow{
+const githubDeviceURL = "https://github.com/login/device"
+
+func githubLoginFlow(out io.Writer, open func(string) error) *oauth.Flow {
+	return &oauth.Flow{
 		Host:     oauth.GitHubHost("https://github.com"),
 		ClientID: "049b15d353583be950b7",
 		Scopes:   []string{"user", "user:email", "repo", "read:org"},
+		Stdout:   out,
+		BrowseURL: func(link string) error {
+			// Only the device flow can continue without a browser on this host.
+			if link != githubDeviceURL {
+				return open(link)
+			}
+			// Some launchers report success even when the browser fails to start.
+			fmt.Fprintf(out, "\nIf the browser doesn't open, visit %s and enter the code above.\n", link)
+			if err := open(link); err != nil {
+				fmt.Fprintln(out, "Could not open the browser automatically. Use the link above.")
+			}
+			fmt.Fprintln(out, "Waiting for GitHub approval…")
+			return nil
+		},
 	}
+}
+
+func (gh *Github) Init() error {
+	flow := githubLoginFlow(os.Stdout, openGitHubURL)
 	accessToken, err := flow.DetectFlow()
 	if err != nil {
 		return err

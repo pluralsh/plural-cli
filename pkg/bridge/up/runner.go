@@ -12,8 +12,10 @@ import (
 	"github.com/fatih/color"
 	"github.com/pluralsh/console/go/polly/algorithms"
 	"github.com/samber/lo"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
+	"github.com/pluralsh/plural-cli/pkg/client"
 	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/pkg/console"
 	"github.com/pluralsh/plural-cli/pkg/manifest"
@@ -48,6 +50,8 @@ type GenerateInput struct {
 // before apps) — matching plural up. Set PromptCommit to survey during that step.
 type DeployInput struct {
 	Quotas           *pkgup.QuotaReview
+	Operator         *OperatorTarget
+	ReplaceOperator  bool
 	Cloud            bool
 	CloudCluster     string
 	ImportClusterID  string
@@ -69,13 +73,41 @@ type DestroyInput struct {
 type RunInput struct {
 	Flush     FlushInput
 	Generate  GenerateInput
-	SkipFlush bool      // true when workspace.yaml already exists (CLI ensureWorkspace path)
+	SkipFlush bool // true when workspace.yaml already exists (CLI ensureWorkspace path)
+	DryRun    bool
 	Output    io.Writer // optional; generation-related stdout (TUI log capture)
 }
 
 // RunResult carries values needed for a later Deploy step.
 type RunResult struct {
 	ImportClusterID string
+	Operator        *OperatorTarget
+}
+
+// OperatorTarget pins Helm and Kubernetes to the locally selected context.
+type OperatorTarget struct {
+	Path, Context string
+}
+
+func operatorTarget(path string) (*OperatorTarget, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("select a local kubeconfig for the deployment operator")
+	}
+	path, err := KubeconfigPath(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := clientcmd.LoadFromFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the selected kubeconfig. Check the file format and permissions")
+	}
+	if cfg.CurrentContext == "" || cfg.Contexts[cfg.CurrentContext] == nil {
+		return nil, fmt.Errorf("the selected kubeconfig has no valid current context")
+	}
+	if err := clientcmd.ConfirmUsable(*cfg, cfg.CurrentContext); err != nil {
+		return nil, fmt.Errorf("invalid Kubernetes context: %w", err)
+	}
+	return &OperatorTarget{Path: path, Context: cfg.CurrentContext}, nil
 }
 
 // Progress reports a human-readable step while Run/Deploy/Destroy executes.
@@ -89,7 +121,9 @@ type Runner interface {
 }
 
 // LiveRunner writes workspace.yaml and runs up.Build / Generate / Deploy.
-type LiveRunner struct{}
+type LiveRunner struct {
+	installOperator func(context.Context, string, string, string, bool) error
+}
 
 // DefaultRunner returns the live Flush+Generate+Deploy+Destroy runner.
 func DefaultRunner() Runner { return LiveRunner{} }
@@ -102,6 +136,14 @@ func (LiveRunner) Run(ctx context.Context, in RunInput, progress ProgressFunc) (
 			report = func(string) {}
 		}
 		var result RunResult
+		cloudBYOK := in.Generate.Cloud && in.Flush.ProviderID == api.BYOK
+		if cloudBYOK && !in.DryRun {
+			target, err := operatorTarget(in.Flush.Values["kubeconfig"])
+			if err != nil {
+				return result, err
+			}
+			result.Operator = target
+		}
 
 		if in.SkipFlush {
 			report("Skipping workspace.yaml write (already initialized)…")
@@ -123,7 +165,11 @@ func (LiveRunner) Run(ctx context.Context, in RunInput, progress ProgressFunc) (
 		}
 		result.ImportClusterID = gen.ImportClusterID
 
-		report("Generating bootstrap / terraform…")
+		if cloudBYOK {
+			report("Cloud BYOK uses an existing cluster. No bootstrap files are required.")
+		} else {
+			report("Generating bootstrap / terraform…")
+		}
 		return result, GenerateWorkspace(ctx, gen)
 	})
 }
@@ -138,7 +184,7 @@ func CheckQuotas(ctx context.Context, cloud bool) (*pkgup.QuotaReview, error) {
 }
 
 // Deploy runs up.Context.Deploy (CreateBucket / terraform / commit / apps).
-func (LiveRunner) Deploy(ctx context.Context, in DeployInput, progress ProgressFunc) error {
+func (r LiveRunner) Deploy(ctx context.Context, in DeployInput, progress ProgressFunc) error {
 	return withCommandOutputErr(in.Output, func() error {
 		report := progress
 		if report == nil {
@@ -179,14 +225,29 @@ func (LiveRunner) Deploy(ctx context.Context, in DeployInput, progress ProgressF
 			}
 			return git.Sync(root, msg, false)
 		}
-		report("Deploying management cluster…")
 		if in.Quotas != nil {
+			report("Deploying management cluster…")
 			return in.Quotas.Deploy(commit, id, in.CloudCluster)
 		}
 		upCtx, err := pkgup.Build(in.Cloud)
 		if err != nil {
 			return err
 		}
+		if in.Cloud && upCtx.Provider.Name() == api.BYOK {
+			if in.Operator == nil {
+				return fmt.Errorf("select a Kubernetes context before installing the deployment operator")
+			}
+			report("Installing the deployment operator…")
+			install := r.installOperator
+			if install == nil {
+				install = client.Plural{}.InstallCloudOperator
+			}
+			return install(ctx, id, in.Operator.Path, in.Operator.Context, in.ReplaceOperator)
+		}
+		if in.Operator != nil {
+			return fmt.Errorf("the workspace provider changed after the operator review")
+		}
+		report("Deploying management cluster…")
 		if in.Cloud {
 			upCtx.SetImportCluster(id)
 			upCtx.CloudCluster = in.CloudCluster
@@ -336,12 +397,17 @@ func projectManifestFromSurvey(ctx context.Context, providerID string, values ma
 		}, nil
 
 	case api.BYOK:
+		if cloud {
+			// Helm uses the local file directly. Do not copy its credentials
+			// into a Git workspace when no Terraform templates need them.
+			return &manifest.ProjectManifest{Cluster: cluster, Provider: api.BYOK, Owner: owner}, nil
+		}
 		ctxMap := map[string]interface{}{}
 		kubePath := strings.TrimSpace(values["kubeconfig"])
 		if kubePath == "" {
 			kubePath = "~/.kube/config"
 		}
-		expanded, err := expandPath(kubePath)
+		expanded, err := KubeconfigPath(kubePath)
 		if err != nil {
 			return nil, err
 		}
@@ -356,13 +422,11 @@ func projectManifestFromSurvey(ctx context.Context, providerID string, values ma
 			Owner:    owner,
 			Context:  ctxMap,
 		}
-		if !cloud {
-			if db := strings.TrimSpace(values["database"]); db != "" {
-				ctxMap["DbUrl"] = db
-			}
-			if domain := strings.TrimSpace(values["domain"]); domain != "" {
-				pm.Network = &manifest.NetworkConfig{Subdomain: domain, PluralDns: false}
-			}
+		if db := strings.TrimSpace(values["database"]); db != "" {
+			ctxMap["DbUrl"] = db
+		}
+		if domain := strings.TrimSpace(values["domain"]); domain != "" {
+			pm.Network = &manifest.NetworkConfig{Subdomain: domain, PluralDns: false}
 		}
 		return pm, nil
 
@@ -394,7 +458,8 @@ func writeWorkspaceSilent(pm *manifest.ProjectManifest, cloud bool, cluster, buc
 	return pm.Write(manifest.ProjectManifestPath())
 }
 
-func expandPath(p string) (string, error) {
+// KubeconfigPath resolves a local selection before SCM setup changes directories.
+func KubeconfigPath(p string) (string, error) {
 	if strings.HasPrefix(p, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -454,6 +519,10 @@ func GenerateWorkspace(ctx context.Context, in GenerateInput) error {
 		}
 		upCtx.SetImportCluster(in.ImportClusterID)
 		upCtx.CloudCluster = in.CloudCluster
+		if upCtx.Provider.Name() == api.BYOK {
+			// There are no templates or Git credentials to backfill for Cloud BYOK.
+			return nil
+		}
 	}
 
 	if err := upCtx.Backfill(); err != nil {

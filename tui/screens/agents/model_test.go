@@ -14,6 +14,8 @@ import (
 )
 
 type fakeLoader struct {
+	after      string
+	query      string
 	page       agentsbridge.Page
 	detail     agentsbridge.Detail
 	resumeID   string
@@ -22,13 +24,57 @@ type fakeLoader struct {
 	resumeErr  error
 }
 
-func (f *fakeLoader) List(context.Context, *string, string) (agentsbridge.Page, error) {
+func (f *fakeLoader) List(_ context.Context, after *string, query string) (agentsbridge.Page, error) {
+	f.after, f.query = "", query
+	if after != nil {
+		f.after = *after
+	}
 	return f.page, nil
 }
 func (f *fakeLoader) Get(context.Context, string) (agentsbridge.Detail, error) { return f.detail, nil }
 func (f *fakeLoader) Resume(_ context.Context, id, path, prRef string) error {
 	f.resumeID, f.resumePath, f.resumePR = id, path, prRef
 	return f.resumeErr
+}
+
+func TestRunPagesRefreshAndFilter(t *testing.T) {
+	first := agentsbridge.Page{
+		Items: []agentsbridge.Summary{{ID: "a"}, {ID: "b"}}, EndCursor: "b", HasNext: true,
+	}
+	loader := &fakeLoader{page: first}
+	model := New(t.Context(), loader, theme.New(colorprofile.ASCII))
+	model, cmd := model.Update(model.Init()())
+	model, _ = model.Update(cmd())
+	load := func(key rune) {
+		t.Helper()
+		model, cmd = model.Update(tea.KeyPressMsg{Code: key})
+		if cmd == nil {
+			t.Fatalf("no request for key %q", key)
+		}
+		model, _ = model.Update(cmd())
+	}
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	loader.page = agentsbridge.Page{Items: []agentsbridge.Summary{{ID: "c", Repository: "third"}, {ID: "d"}}}
+	load('n')
+	if loader.after != "b" || model.cursor != 0 || !strings.Contains(model.View(80, 24), "p previous") {
+		t.Fatalf("next page after %q, cursor %d:\n%s", loader.after, model.cursor, model.View(80, 24))
+	}
+	load('r')
+	if loader.after != "b" {
+		t.Fatal("refresh lost the current page")
+	}
+	loader.page = first
+	load('p')
+	if loader.after != "" || !strings.Contains(model.View(80, 24), "n next") {
+		t.Fatal("previous did not return to the first page")
+	}
+	load('n')
+	model, _ = model.Update(tea.KeyPressMsg{Code: '/'})
+	model.input.SetValue("acme")
+	load(tea.KeyEnter)
+	if loader.after != "" || loader.query != "acme" {
+		t.Fatalf("filter request after %q, query %q", loader.after, loader.query)
+	}
 }
 
 func TestSelectRunOpensInteractiveDetail(t *testing.T) {

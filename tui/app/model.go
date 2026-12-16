@@ -152,6 +152,7 @@ func (m Model) navigateTo(route navigation.Route) (Model, tea.Cmd) {
 	m.route = route
 	switch route {
 	case navigation.Access:
+		m.access, _ = m.access.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 		return m, m.access.Init()
 	case navigation.Diagnostics:
 		return m, m.diagnostics.Init()
