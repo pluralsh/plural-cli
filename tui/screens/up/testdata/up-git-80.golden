@@ -2,12 +2,12 @@
   ────────────────────────────────────────────────────────────────────────────
 
   ╭─ › Git repository ───────────────────────────────────────────────────────╮
-  │ Preflight checks failed, but continuing because --ignore-preflights was… │
-  │ Please note that you may encounter issues later on during provisioning.  │
+  │ You chose to continue despite failed permission checks.                  │
+  │ Deployment may fail until you resolve the warning.                       │
   │ Warning: AWS credentials: failed                                         │
   │                                                                          │
   │ You're attempting to setup plural outside a git repository. Would you l… │
-  │ Same Affirm as plural up / init (PLURAL_INIT_AFFIRM_SETUP_REPO).         │
+  │ Choose Yes to connect a Git provider and create a repository.            │
   │                                                                          │
   │ › [x] y   Yes   create a git repo here (default)                         │
   │   [ ] n   No    cancel — clone a repo first                              │

@@ -110,7 +110,7 @@ func New(ctx context.Context, t theme.Theme, dependencies Dependencies) Model {
 		ai:            aiscreen.New(ctx, dependencies.AI, t),
 		agents:        agentsscreen.New(ctx, dependencies.Agents, t),
 		workbenches:   workbenchesscreen.New(ctx, dependencies.Workbenches, t),
-		up:            upscreen.New(ctx, t),
+		up:            upscreen.New(ctx, t, dependencies.Access),
 		down:          downscreen.New(ctx, t),
 		edge:          edgescreen.New(ctx, dependencies.Edge, t),
 		route:         navigation.Welcome,

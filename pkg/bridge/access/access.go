@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/pluralsh/plural-cli/pkg/bridge"
+	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/pkg/console"
 )
 
@@ -56,6 +57,7 @@ type Manager interface {
 	AddConsoleProfile(context.Context, string, string, string) (ConsoleProfile, error)
 	ActivateProfile(context.Context, string) error
 	ActivateConsole(context.Context, string) error
+	ActiveApp(context.Context) (config.Config, error)
 	ActiveConsole(context.Context) (url, token string, err error)
 	SearchServiceAccounts(context.Context, string) ([]ServiceAccount, error)
 	Impersonate(context.Context, string) error
@@ -117,7 +119,7 @@ func (s *Service) CompleteDeviceLogin(ctx context.Context, name string, authoriz
 	if err != nil {
 		return Profile{}, err
 	}
-	profile := Profile{ID: stableID("app", name, session.BaseEmail, endpoint), Name: strings.TrimSpace(name), Email: session.BaseEmail, Endpoint: endpoint}
+	profile := Profile{ID: stableID("app", name, session.BaseEmail, endpoint), Name: strings.TrimSpace(name), Email: session.BaseEmail, Endpoint: endpoint, ManagedByAccess: true}
 	if profile.Name == "" {
 		profile.Name = "default"
 	}
@@ -197,6 +199,30 @@ func (s *Service) ActivateConsole(ctx context.Context, id string) error {
 	}
 	state.ActiveConsoleID = id
 	return s.repository.Save(ctx, state)
+}
+
+// ActiveApp resolves the selected Access profile for commands using the App API.
+// The imported CLI profile follows token rotations in config.yml.
+func (s *Service) ActiveApp(ctx context.Context) (config.Config, error) {
+	snapshot, err := s.Load(ctx)
+	if err != nil {
+		return config.Config{}, err
+	}
+	profile := snapshot.Context.Base
+	legacy := config.Read()
+	if profile == nil {
+		return legacy, nil
+	}
+	if !profile.ManagedByAccess && legacy.Token != "" && profile.Email == legacy.Email && profile.Endpoint == legacy.Endpoint &&
+		(profile.Name == legacy.ProfileName() || (legacy.ProfileName() == "" && profile.Name == "default")) {
+		return legacy, nil
+	}
+	conf := config.Config{Email: profile.Email, Endpoint: normalizeAppEndpoint(profile.Endpoint)}
+	if s.credentials == nil {
+		return conf, errors.New("profile credentials are unavailable")
+	}
+	conf.Token, err = s.credentials.Get(ctx, profile.ID)
+	return conf, err
 }
 
 // ActiveConsole resolves the active Console URL and token for API clients.

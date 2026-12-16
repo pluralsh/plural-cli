@@ -7,6 +7,7 @@ import (
 
 	"github.com/pluralsh/plural-cli/pkg/api"
 	"github.com/pluralsh/plural-cli/pkg/common"
+	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/pkg/console"
 )
 
@@ -30,8 +31,8 @@ func DefaultInstanceLister() InstanceLister { return LiveInstanceLister{} }
 
 // List returns Console instances for the logged-in Plural account.
 func (LiveInstanceLister) List(ctx context.Context) ([]ConsoleInstance, error) {
-	_ = ctx
-	instances, err := api.NewClient().GetConsoleInstances()
+	conf := config.Read()
+	instances, err := api.FromConfigWithContext(ctx, &conf).GetConsoleInstances()
 	if err != nil {
 		return nil, err
 	}

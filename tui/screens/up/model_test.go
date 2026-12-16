@@ -62,7 +62,9 @@ type fakeProber struct {
 
 func testModel(t *testing.T) Model {
 	t.Helper()
-	model := NewWithProber(t.Context(), theme.New(colorprofile.ASCII), fakeProber{})
+	model := New(t.Context(), theme.New(colorprofile.ASCII), &fakeAppAccess{})
+	model.prober = fakeProber{}
+	setupStartup(t, &model)
 	model.gitChecker = func() bool { return true }
 	model.domainLoader = func() domainMsg { return domainMsg{text: true} }
 	model.instanceLister = fakeInstanceLister{
@@ -87,23 +89,12 @@ func testModel(t *testing.T) Model {
 
 func testModelOutsideGit(t *testing.T, prober upbridge.Prober) Model {
 	t.Helper()
-	model := NewWithProber(t.Context(), theme.New(colorprofile.ASCII), prober)
+	model := testModel(t)
+	model.prober = prober
 	model.gitChecker = func() bool { return false }
-	model.domainLoader = func() domainMsg { return domainMsg{text: true} }
 	model.instanceLister = fakeInstanceLister{items: []upbridge.ConsoleInstance{
 		{ID: "1", Name: "demo-cloud", URL: "https://demo.onplural.sh"},
 	}}
-	model.priorConsole = func() (string, string) { return "", "" }
-	model.saveConsole = func(url, token string) error { return nil }
-	model.runner = &stubRunner{}
-	model.scmSetup = func(string) (string, error) { return "demo-repo", nil }
-	model.registerDomain = func(sub string) (string, error) {
-		return upbridge.PluralDomain(sub), nil
-	}
-	model.hasWorkspace = func() bool { return false }
-	model.ensureWorkspace = func() error { return nil }
-	model.persistAppDomain = func(string) error { return nil }
-	model.exportDir = t.TempDir()
 	return model
 }
 
@@ -195,11 +186,14 @@ func finishCloudToProvider(t *testing.T, model Model) Model {
 		model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	}
 	if model.mode == modeConsoleLogin && !model.consoleTokenMode {
-		model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+		model = startupKey(t, model, 'y')
 	}
 	if model.mode == modeConsoleLogin && model.consoleTokenMode {
 		model.formInput.SetValue("test-token")
-		model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		model = startupKey(t, model, tea.KeyEnter)
+	}
+	if model.mode == modeIgnorePreflights {
+		model = startupKey(t, model, 'i')
 	}
 	if model.mode != modeSelectProvider {
 		t.Fatalf("expected provider select after cloud login, got %d err=%v", model.mode, model.err)
@@ -303,8 +297,8 @@ func finishToSelected(t *testing.T, model Model) Model {
 func selectAWSForm(t *testing.T) Model {
 	t.Helper()
 	model := testModel(t)
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 's')
+	model = startupKey(t, model, 'i')
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
 	if model.mode != modeProviderForm || model.SelectedProvider() != "aws" {
@@ -319,12 +313,12 @@ func TestSelfHostedProviderFormFlow(t *testing.T) {
 		t.Fatalf("mode = %d", model.mode)
 	}
 
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	model = chooseMode(t, model, 's')
 	if model.mode != modeIgnorePreflights || model.SelectedFlow() != "self-hosted" {
 		t.Fatalf("after self-hosted = mode=%d flow=%q", model.mode, model.SelectedFlow())
 	}
 
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = startupKey(t, model, 'i')
 	if model.mode != modeSelectProvider || !model.IgnorePreflights() {
 		t.Fatalf("after ignore = mode=%d ignore=%v", model.mode, model.IgnorePreflights())
 	}
@@ -388,6 +382,10 @@ func TestSelfHostedProviderFormFlow(t *testing.T) {
 		t.Fatalf("esc to preflights = %d", model.mode)
 	}
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if model.mode != modeSignIn {
+		t.Fatalf("esc to sign-in = %d", model.mode)
+	}
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if model.mode != modeSelectFlow {
 		t.Fatalf("esc to flows = %d", model.mode)
 	}
@@ -399,8 +397,8 @@ func TestSelfHostedProviderFormFlow(t *testing.T) {
 
 func TestProbeFailureBlocksWithoutIgnore(t *testing.T) {
 	model := testModelOutsideGit(t, fakeProber{err: context.DeadlineExceeded})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'r', Text: "r"}) // run checks
+	model = chooseMode(t, model, 's')
+	model = startupKey(t, model, 'r') // run checks
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
 	if model.mode != modeSelectProvider || model.err == nil {
@@ -408,59 +406,35 @@ func TestProbeFailureBlocksWithoutIgnore(t *testing.T) {
 	}
 }
 
-func TestProbeFailureContinuesToGitAffirmWithIgnore(t *testing.T) {
-	model := testModelOutsideGit(t, fakeProber{err: context.DeadlineExceeded})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
-	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	model = drainProbe(t, model, cmd)
-	if model.mode != modeIgnoreContinue {
-		t.Fatalf("expected ignore-continue gate, got %d warn=%q", model.mode, model.probeWarn)
-	}
-	view := model.View(80, 24)
-	if !strings.Contains(view, "continuing because --ignore-preflights") {
-		t.Fatalf("missing ignore warning:\n%s", view)
-	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if model.mode != modeBucketPrefix {
-		t.Fatalf("expected bucket naming after enter, got %d", model.mode)
-	}
-	if len(model.formFields) != 0 {
-		t.Fatalf("should not open region form, fields=%v", model.formFields)
-	}
-	model = drainConfigure(t, model)
-	if model.mode != modeSetupGit {
-		t.Fatalf("expected git affirm after configure, got %d", model.mode)
-	}
-	if !strings.Contains(model.View(80, 28), "outside a git repository") {
-		t.Fatalf("view:\n%s", model.View(80, 28))
-	}
-
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	if model.mode != modeSelectSCM {
-		t.Fatalf("after yes = %d err=%v", model.mode, model.err)
-	}
-	model, cmd = model.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
-	model = drainSCM(t, model, cmd)
-	if model.mode != modeAppDomain {
-		t.Fatalf("after scm expected app domain, got %d", model.mode)
-	}
-	model = drainDomain(t, model)
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if model.mode != modeAffirmDeploy {
-		t.Fatalf("after domain expected deploy affirm, got %d", model.mode)
-	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	if model.mode != modeSelected || model.scm.ID != "github" {
-		t.Fatalf("after affirm = mode=%d scm=%q", model.mode, model.scm.ID)
+func TestIgnoreStillRequiresProviderCredentials(t *testing.T) {
+	for _, test := range []struct {
+		key  rune
+		hint string
+	}{{'a', "aws sso login"}, {'z', "az login"}, {'g', "gcloud auth application-default login"}} {
+		t.Run(test.hint, func(t *testing.T) {
+			model := testModelOutsideGit(t, fakeProber{err: context.DeadlineExceeded})
+			model = chooseMode(t, model, 's')
+			model = startupKey(t, model, 'i')
+			model, cmd := model.Update(tea.KeyPressMsg{Code: test.key, Text: string(test.key)})
+			model = drainProbe(t, model, cmd)
+			if model.mode != modeSelectProvider || !strings.Contains(model.View(80, 24), test.hint) {
+				t.Fatalf("missing recovery at provider selection: %s", model.View(80, 24))
+			}
+			model.prober = fakeProber{}
+			model, cmd = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			model = drainProbe(t, model, cmd)
+			if model.mode != modeProviderForm {
+				t.Fatalf("retry failed: %v", model.err)
+			}
+		})
 	}
 }
 
 func TestPreflightFailureContinuesWithIgnore(t *testing.T) {
 	model := testModel(t)
 	model.prober = fakeProber{preflightErr: context.DeadlineExceeded}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 's')
+	model = startupKey(t, model, 'i')
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
 	model.formInput.SetValue("demo")
@@ -483,41 +457,11 @@ func TestPreflightFailureContinuesWithIgnore(t *testing.T) {
 	model = finishToSelected(t, model)
 }
 
-func TestProbeFailureIgnoreInGitStillOpensAffirm(t *testing.T) {
-	model := testModel(t)
-	model.prober = fakeProber{err: context.DeadlineExceeded}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
-	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	model = drainProbe(t, model, cmd)
-	if model.mode != modeIgnoreContinue {
-		t.Fatalf("expected ignore-continue, got %d", model.mode)
-	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if model.mode != modeBucketPrefix {
-		t.Fatalf("expected bucket naming, mode=%d", model.mode)
-	}
-	model = drainConfigure(t, model)
-	// Already in a git work tree — CLI skips Affirm / scm.Setup.
-	if model.mode != modeAppDomain {
-		t.Fatalf("expected app domain when already in git, got %d inGit=%v", model.mode, model.inGitRepo)
-	}
-	model = drainDomain(t, model)
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if model.mode != modeAffirmDeploy {
-		t.Fatalf("after domain expected deploy affirm, got %d", model.mode)
-	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	if model.mode != modeSelected {
-		t.Fatalf("after affirm expected plan, got %d", model.mode)
-	}
-}
-
 func TestPreflightFailureBlocksWithoutIgnore(t *testing.T) {
 	model := testModel(t)
 	model.prober = fakeProber{preflightErr: context.DeadlineExceeded}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	model = chooseMode(t, model, 's')
+	model = startupKey(t, model, 'r')
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
 	model.formInput.SetValue("demo")
@@ -529,17 +473,11 @@ func TestPreflightFailureBlocksWithoutIgnore(t *testing.T) {
 	}
 }
 
-func TestCloudModeAsksIgnorePreflights(t *testing.T) {
-	model := testModel(t)
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	if model.mode != modeIgnorePreflights || !model.Cloud() {
-		t.Fatalf("cloud = mode=%d cloud=%v", model.mode, model.Cloud())
+func TestCloudLoadsInstancesAfterSignIn(t *testing.T) {
+	model := chooseMode(t, testModel(t), 'c')
+	if model.mode != modeLoadInstances || !model.Cloud() {
+		t.Fatalf("cloud = mode=%d", model.mode)
 	}
-	model, cmd := model.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	if model.mode != modeLoadInstances || model.IgnorePreflights() {
-		t.Fatalf("load instances = mode=%d ignore=%v", model.mode, model.IgnorePreflights())
-	}
-	_ = cmd
 	model = drainInstances(t, model)
 	if model.mode != modeSelectInstance {
 		t.Fatalf("expected instance select, got %d err=%v", model.mode, model.err)
@@ -548,7 +486,7 @@ func TestCloudModeAsksIgnorePreflights(t *testing.T) {
 		t.Fatalf("missing instance:\n%s", model.View(80, 24))
 	}
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if model.mode != modeIgnorePreflights {
+	if model.mode != modeSignIn {
 		t.Fatalf("esc = %d", model.mode)
 	}
 }
@@ -558,8 +496,7 @@ func TestCloudPicksInstanceThenProvider(t *testing.T) {
 	model.priorConsole = func() (string, string) {
 		return "https://demo.onplural.sh", "existing-token"
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 'c')
 	model = drainInstances(t, model)
 	if model.mode != modeSelectInstance {
 		t.Fatalf("select instance = %d", model.mode)
@@ -572,7 +509,11 @@ func TestCloudPicksInstanceThenProvider(t *testing.T) {
 	if model.mode != modeConsoleLogin || model.consoleTokenMode {
 		t.Fatalf("expected use-existing Affirm, mode=%d token=%v", model.mode, model.consoleTokenMode)
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	model = startupKey(t, model, 'y')
+	if model.mode != modeIgnorePreflights {
+		t.Fatalf("expected checks after Console login, got %d", model.mode)
+	}
+	model = startupKey(t, model, 'r')
 	if model.mode != modeSelectProvider || model.cloudInstance.Name != "demo-cloud" {
 		t.Fatalf("after login = mode=%d inst=%q err=%v", model.mode, model.cloudInstance.Name, model.err)
 	}
@@ -583,8 +524,7 @@ func TestCloudSingleInstanceAutoSelects(t *testing.T) {
 	model.instanceLister = fakeInstanceLister{items: []upbridge.ConsoleInstance{
 		{ID: "1", Name: "only", URL: "https://only.onplural.sh"},
 	}}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = chooseMode(t, model, 'c')
 	model = drainInstances(t, model)
 	if model.mode != modeConsoleLogin || model.cloudInstance.Name != "only" {
 		t.Fatalf("auto-select = mode=%d inst=%q err=%v", model.mode, model.cloudInstance.Name, model.err)
@@ -594,11 +534,10 @@ func TestCloudSingleInstanceAutoSelects(t *testing.T) {
 func TestCloudEmptyInstancesErrors(t *testing.T) {
 	model := testModel(t)
 	model.instanceLister = fakeInstanceLister{}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = chooseMode(t, model, 'c')
 	model = drainInstances(t, model)
-	if model.mode != modeIgnorePreflights || model.err == nil {
-		t.Fatalf("expected error back to preflights, mode=%d err=%v", model.mode, model.err)
+	if model.mode != modeSignIn || model.err == nil || !strings.Contains(model.View(80, 24), "No Console instances") {
+		t.Fatalf("expected visible Console error, mode=%d err=%v", model.mode, model.err)
 	}
 }
 
@@ -607,8 +546,7 @@ func TestCloudSkipsDeployAffirm(t *testing.T) {
 	model.priorConsole = func() (string, string) {
 		return "https://demo.onplural.sh", "tok"
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 'c')
 	model = finishCloudToProvider(t, model)
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
@@ -632,20 +570,19 @@ func TestCloudSkipsDeployAffirm(t *testing.T) {
 
 func TestDryRunGoesToProvider(t *testing.T) {
 	model := testModel(t)
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
-	if model.mode != modeIgnorePreflights || model.SelectedFlow() != "dry-run" || !model.DryRun() {
+	model = chooseMode(t, model, 'd')
+	if model.mode != modeSelectProvider || model.SelectedFlow() != "dry-run" || !model.DryRun() {
 		t.Fatalf("after dry-run = mode=%d flow=%q dry=%v", model.mode, model.SelectedFlow(), model.DryRun())
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	if model.mode != modeSelectProvider || !model.DryRun() {
-		t.Fatalf("dry-run provider = mode=%d dry=%v", model.mode, model.DryRun())
+	model = startupKey(t, model, tea.KeyEsc)
+	if model.mode != modeSignIn {
+		t.Fatal("dry-run should return to sign-in without asking for preflights")
 	}
 }
 
 func TestDryRunSkipsDomainAffirmAndStopsAfterGenerate(t *testing.T) {
 	model := testModel(t)
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 'd')
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
 	model.formInput.SetValue("demo")
@@ -658,8 +595,8 @@ func TestDryRunSkipsDomainAffirmAndStopsAfterGenerate(t *testing.T) {
 	if strings.Contains(model.View(80, 24), "App domain") {
 		t.Fatal("dry-run plan should omit app domain")
 	}
-	if !strings.Contains(model.View(80, 24), "no Deploy") {
-		t.Fatalf("plan should say no Deploy:\n%s", model.View(80, 24))
+	if !strings.Contains(model.View(80, 24), "without deploying") {
+		t.Fatalf("plan should explain that dry-run does not deploy:\n%s", model.View(80, 24))
 	}
 	runner := model.runner.(*stubRunner)
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -670,7 +607,7 @@ func TestDryRunSkipsDomainAffirmAndStopsAfterGenerate(t *testing.T) {
 	if len(runner.calls) != 1 || !runner.calls[0].Generate.IgnorePreflights {
 		t.Fatalf("run = %#v", runner.calls)
 	}
-	if !strings.Contains(model.View(80, 24), "no Deploy will run") {
+	if !strings.Contains(model.View(80, 24), "finished without deploying") {
 		t.Fatalf("done view:\n%s", model.View(80, 24))
 	}
 	// Enter must not start Deploy on dry-run.
@@ -689,11 +626,10 @@ func TestCloudDryRunLoadsInstancesThenProvider(t *testing.T) {
 		{ID: "1", Name: "demo-cloud", URL: "https://demo.onplural.sh"},
 		{ID: "2", Name: "other-cloud", URL: "https://other.onplural.sh"},
 	}}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	model = chooseMode(t, model, 'x')
 	if model.SelectedFlow() != "cloud-dry-run" || !model.Cloud() || !model.DryRun() {
 		t.Fatalf("flow=%q cloud=%v dry=%v", model.SelectedFlow(), model.Cloud(), model.DryRun())
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	model = drainInstances(t, model)
 	if model.mode != modeSelectInstance {
 		t.Fatalf("expected instance select, got %d err=%v", model.mode, model.err)
@@ -702,7 +638,7 @@ func TestCloudDryRunLoadsInstancesThenProvider(t *testing.T) {
 	if model.mode != modeConsoleLogin || model.consoleTokenMode {
 		t.Fatalf("expected use-existing Affirm, mode=%d token=%v", model.mode, model.consoleTokenMode)
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	model = startupKey(t, model, 'y')
 	if model.mode != modeSelectProvider || !model.DryRun() || model.cloudInstance.Name != "demo-cloud" {
 		t.Fatalf("after login = mode=%d dry=%v inst=%q err=%v", model.mode, model.DryRun(), model.cloudInstance.Name, model.err)
 	}
@@ -776,8 +712,7 @@ func TestCloudPlanRunPassesCloudFlags(t *testing.T) {
 	model.priorConsole = func() (string, string) {
 		return "https://demo.onplural.sh", "tok"
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 'c')
 	model = finishCloudToProvider(t, model)
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
@@ -936,8 +871,7 @@ func TestOpLogLinesUsePanelWidth(t *testing.T) {
 func TestProviderFormValidation(t *testing.T) {
 	model := selectAWSForm(t)
 	model.formInput.SetValue("this-name-is-way-too-long")
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // to region
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // submit
+	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if model.mode != modeProviderForm || model.err == nil {
 		t.Fatalf("expected validation error, mode=%d err=%v", model.mode, model.err)
 	}
@@ -945,8 +879,8 @@ func TestProviderFormValidation(t *testing.T) {
 
 func TestFormThenGitAffirmOutsideRepo(t *testing.T) {
 	model := testModelOutsideGit(t, fakeProber{})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = chooseMode(t, model, 's')
+	model = startupKey(t, model, 'r')
 	model, cmd := model.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model = drainProbe(t, model, cmd)
 	model.formInput.SetValue("demo")
@@ -1005,15 +939,15 @@ func TestAlreadyInitializedSkipsProvider(t *testing.T) {
 			PluralDNS:    "acme.onplural.sh",
 		}, nil
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 's')
+	model = startupKey(t, model, 'i')
 	if model.mode != modeAlreadyInit || !model.alreadyInit {
 		t.Fatalf("expected already-init, mode=%d init=%v err=%v", model.mode, model.alreadyInit, model.err)
 	}
 	if model.provider.ID != "aws" || model.formValues["cluster"] != "demo" {
 		t.Fatalf("provider=%q values=%v", model.provider.ID, model.formValues)
 	}
-	if !strings.Contains(model.View(80, 24), "skipping init") {
+	if !strings.Contains(model.View(80, 24), "reuse the provider and cluster settings") {
 		t.Fatalf("view:\n%s", model.View(80, 24))
 	}
 
@@ -1060,8 +994,8 @@ func TestAlreadyInitializedSkipsAppDomain(t *testing.T) {
 			AppDomainConfigured: true,
 		}, nil
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 's')
+	model = startupKey(t, model, 'i')
 	if model.mode != modeAlreadyInit {
 		t.Fatalf("expected already-init, mode=%d", model.mode)
 	}
@@ -1092,8 +1026,8 @@ func TestAlreadyInitPersistsAppDomainOnConfirm(t *testing.T) {
 		persisted = domain
 		return nil
 	}
-	model, _ = model.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model, _ = model.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	model = chooseMode(t, model, 's')
+	model = startupKey(t, model, 'i')
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = model.Update(ensureInitMsg{})
 	model = drainDomain(t, model)
@@ -1121,7 +1055,6 @@ func goldenModels(t *testing.T) (flow, ignore, provider, form, selected, git, sc
 	ignore.flow = ignore.flows[0]
 	provider = ignore
 	provider.mode = modeSelectProvider
-	provider.ignoreAsked = true
 	form, cmd := provider.beginProviderForm(provider.providers[0])
 	form = drainProbe(t, form, cmd)
 	form.formValues["cluster"] = "demo"

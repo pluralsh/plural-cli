@@ -11,8 +11,10 @@ func (client *client) GetConsoleInstances() ([]*gqlclient.ConsoleInstanceFragmen
 		return res, err
 	}
 
-	for _, node := range resp.ConsoleInstances.Edges {
-		res = append(res, node.Node)
+	for _, node := range resp.GetConsoleInstances().GetEdges() {
+		if node != nil && node.Node != nil {
+			res = append(res, node.Node)
+		}
 	}
 
 	return res, nil

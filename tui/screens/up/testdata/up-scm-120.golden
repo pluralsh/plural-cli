@@ -2,8 +2,8 @@
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   ╭─ › SCM provider ─────────────────────────────────────────────────────────────────────────────────────────────────╮
-  │ Select the SCM provider to use for your repository:                                                              │
-  │ Same first prompt as scm.Setup() in plural up.                                                                   │
+  │ Select a Git provider for your repository.                                                                       │
+  │ Choose where to host the new repository.                                                                         │
   │                                                                                                                  │
   │ › 1  g   GitHub      authenticate · create repo · clone                                                          │
   │   2  l   GitLab      authenticate · create repo · clone                                                          │

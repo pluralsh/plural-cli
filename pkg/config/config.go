@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/oleiade/reflections"
 	"golang.org/x/text/cases"
@@ -22,7 +23,7 @@ func init() {
 	ProfileFile = ""
 }
 
-var config *Config
+var config atomic.Pointer[Config]
 
 var ProfileFile string
 
@@ -57,7 +58,14 @@ func (c *Config) ProfileName() string {
 }
 
 func SetConfig(conf *Config) {
-	config = conf
+	config.Store(conf)
+}
+
+// Use temporarily activates a profile for legacy clients that call Read.
+// The caller restores the previous profile when it leaves the command.
+func Use(conf Config) func() {
+	previous := config.Swap(&conf)
+	return func() { config.CompareAndSwap(&conf, previous) }
 }
 
 func configFile() string {
@@ -75,8 +83,8 @@ func Exists() bool {
 }
 
 func Read() Config {
-	if config != nil {
-		return *config
+	if current := config.Load(); current != nil {
+		return *current
 	}
 
 	return Import(configFile())

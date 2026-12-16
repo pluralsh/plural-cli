@@ -1,14 +1,14 @@
-  Plural  Up                                                     step 1 · mode
+  Plural  Up                                                        Setup mode
   ────────────────────────────────────────────────────────────────────────────
 
   ╭─ › Setup mode ───────────────────────────────────────────────────────────╮
   │ Sets up your repository and an initial management cluster.               │
-  │ Self-hosted and dry-run run the provider survey; cloud paths pick a Con… │
+  │ All modes start with Plural sign-in. Cloud also needs a Console.         │
   │                                                                          │
-  │ › 1  s   Self-hosted     pick a cloud provider · provision management c… │
-  │   2  c   Plural Cloud    pick a Console instance (--cloud) · then provi… │
+  │ › 1  s   Self-hosted     provision a management cluster                  │
+  │   2  c   Plural Cloud    select a Console, then a provider (--cloud)     │
   │   3  d   Dry-run         generate repo only (--dry-run) · no deploy      │
-  │   4  x   Cloud · dry-run  Plural Cloud generate only (--cloud --dry-run) │
+  │   4  x   Cloud · dry-run  generate only (--cloud --dry-run)              │
   │                                                                          │
   │                                                                          │
   │                                                                          │

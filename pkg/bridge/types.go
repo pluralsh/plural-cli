@@ -117,10 +117,11 @@ type AuthSession struct {
 // Profile identifies a Plural App login. Its credential is stored separately
 // and resolved through CredentialStore by profile ID.
 type Profile struct {
-	ID       string
-	Name     string
-	Email    string
-	Endpoint string
+	ID              string
+	Name            string
+	Email           string
+	Endpoint        string
+	ManagedByAccess bool `yaml:"managedByAccess,omitempty" json:"-"`
 }
 
 // Identity is the effective actor for the current session.

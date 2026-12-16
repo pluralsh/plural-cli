@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pluralsh/plural-cli/pkg/bridge"
+	"github.com/pluralsh/plural-cli/pkg/config"
 )
 
 type fakeAuthFactory struct{ client *fakeAuthClient }
@@ -278,5 +279,40 @@ func TestResilientCredentialStoreMigratesFallback(t *testing.T) {
 	}
 	if _, ok := fallback.values["profile"]; ok {
 		t.Fatal("fallback credential remained after migration")
+	}
+}
+
+func TestActiveAppUsesSelectedCredentialsAndTracksCLIChanges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repo := NewLocalRepository("", &memoryCredentials{})
+	service := NewService(repo, repo.Credentials, bridge.NewAuthService(fakeAuthFactory{&fakeAuthClient{}}, time.Millisecond), nil)
+	ctx := t.Context()
+	current, err := service.ActiveApp(ctx)
+	if err != nil || current.Token != "" {
+		t.Fatalf("expected a signed-out user: %v", err)
+	}
+	if _, err := os.Stat(repo.Dir); !os.IsNotExist(err) {
+		t.Fatalf("profile lookup wrote to the empty home: %v", err)
+	}
+	cli := &config.Config{Email: "dev@example.com", Token: "old", Endpoint: "app.plural.sh"}
+	for _, token := range []string{"old", "rotated"} {
+		cli.Token = token
+		if err := cli.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		current, err = service.ActiveApp(ctx)
+		if err != nil || current.Token != token {
+			t.Fatalf("failed to follow CLI profile: %v", err)
+		}
+	}
+	if _, err = service.CompleteDeviceLogin(ctx, "default", DeviceAuthorization{DeviceToken: "test"}, cli.Endpoint); err != nil {
+		t.Fatal(err)
+	}
+	current, err = service.ActiveApp(ctx)
+	if err != nil || current.Token != "access-token" || current.Email != cli.Email {
+		t.Fatalf("fresh Access login was not used: %v", err)
+	}
+	if config.Read().Token != "rotated" {
+		t.Fatal("overwrote the CLI profile")
 	}
 }

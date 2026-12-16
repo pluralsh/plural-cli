@@ -48,12 +48,12 @@ func Flows() []Flow {
 		{
 			ID:    "self-hosted",
 			Title: "Self-hosted",
-			Blurb: "pick a cloud provider · provision management cluster",
+			Blurb: "provision a management cluster",
 		},
 		{
 			ID:    "cloud",
 			Title: "Plural Cloud",
-			Blurb: "pick a Console instance (--cloud) · then provider survey",
+			Blurb: "select a Console, then a provider (--cloud)",
 			Cloud: true,
 		},
 		{
@@ -65,7 +65,7 @@ func Flows() []Flow {
 		{
 			ID:     "cloud-dry-run",
 			Title:  "Cloud · dry-run",
-			Blurb:  "Plural Cloud generate only (--cloud --dry-run)",
+			Blurb:  "generate only (--cloud --dry-run)",
 			Cloud:  true,
 			DryRun: true,
 		},
