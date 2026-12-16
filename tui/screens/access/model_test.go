@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 
 	accessbridge "github.com/pluralsh/plural-cli/pkg/bridge/access"
+	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/tui/navigation"
 	"github.com/pluralsh/plural-cli/tui/theme"
 )
@@ -37,6 +38,7 @@ func (f *fakeManager) ActivateConsole(_ context.Context, id string) error {
 	f.activatedConsole = id
 	return nil
 }
+func (f *fakeManager) ActiveApp(context.Context) (config.Config, error) { return config.Config{}, nil }
 func (f *fakeManager) ActiveConsole(context.Context) (string, string, error) {
 	return "https://console.example.com", "token", nil
 }

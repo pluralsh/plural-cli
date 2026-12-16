@@ -17,7 +17,7 @@ func (byokSetup) Schema() []SetupField {
 
 func (s byokSetup) Probe(context.Context) (SetupResult, error) {
 	return SetupResult{
-		Summary: "BYOK uses your local kubeconfig (checked on deploy).",
+		Summary: "Choose the kubeconfig for your existing Kubernetes cluster.",
 		Fields:  s.Schema(),
 	}, nil
 }

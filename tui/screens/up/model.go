@@ -14,6 +14,7 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/console"
 	"github.com/pluralsh/plural-cli/pkg/provider"
 	"github.com/pluralsh/plural-cli/pkg/utils"
+	"github.com/pluralsh/plural-cli/pkg/wkspace"
 	"github.com/pluralsh/plural-cli/tui/components/oplog"
 	pluralspinner "github.com/pluralsh/plural-cli/tui/components/spinner"
 	"github.com/pluralsh/plural-cli/tui/navigation"
@@ -24,6 +25,8 @@ type mode uint8
 
 const (
 	modeSelectFlow mode = iota
+	modeSignIn
+	modeWorkspace
 	modeIgnorePreflights
 	modeLoadInstances  // GetConsoleInstances
 	modeSelectInstance // choseCluster survey
@@ -48,7 +51,6 @@ const (
 	modeDeploying       // up.Context.Deploy (commit prompt mid-Deploy at checkpoint)
 	modeDeployCommit    // mid-Deploy commit message (TUI textinput; deploy goroutine blocked)
 	modeComplete        // deploy finished
-	modeCLITip
 )
 
 type keyAction uint8
@@ -95,7 +97,7 @@ type yesNoOption struct {
 
 func ignorePreflightOptions() []yesNoOption {
 	return []yesNoOption{
-		{value: false, title: "Run checks", blurb: "stop if provider.Preflights() fail (default)"},
+		{value: false, title: "Run checks", blurb: "stop if permission checks fail (default)"},
 		{value: true, title: "Ignore", blurb: "warn and continue (--ignore-preflights)"},
 	}
 }
@@ -109,7 +111,7 @@ func setupGitOptions() []yesNoOption {
 
 func setupGitContinueOptions() []yesNoOption {
 	return []yesNoOption{
-		{value: true, title: "Yes", blurb: "continue init (domain → deploy Affirm)"},
+		{value: true, title: "Yes", blurb: "continue to domain and deployment settings"},
 		{value: false, title: "No", blurb: "cancel"},
 	}
 }
@@ -151,6 +153,7 @@ type preflightMsg struct {
 }
 
 type instancesMsg struct {
+	ctx   context.Context
 	items []upbridge.ConsoleInstance
 	err   error
 }
@@ -178,6 +181,7 @@ type ensureInitMsg struct {
 
 // Model owns Up-wizard interaction state.
 type Model struct {
+	start  startup
 	theme  theme.Theme
 	prober upbridge.Prober
 	ctx    context.Context
@@ -190,7 +194,6 @@ type Model struct {
 	provider  upbridge.Provider
 
 	ignorePreflights bool
-	ignoreAsked      bool
 
 	credSummary         string
 	probeWarn           string // shown when continuing after ignored preflight failure
@@ -253,27 +256,20 @@ type Model struct {
 }
 
 // New creates the Up wizard starting at setup-flow selection.
-func New(ctx context.Context, t theme.Theme) Model {
-	return NewWithProber(ctx, t, upbridge.DefaultProber())
-}
-
-// NewWithProber is New with an injectable credential/region prober (tests).
-func NewWithProber(ctx context.Context, t theme.Theme, prober upbridge.Prober) Model {
+func New(ctx context.Context, t theme.Theme, access appAccess) Model {
 	input := textinput.New()
 	input.Prompt = "› "
-	input.CharLimit = 256
+	input.SetWidth(60)
 	styles := textinput.DefaultDarkStyles()
 	styles.Focused.Text = t.Body
 	styles.Focused.Prompt = t.Title
 	styles.Focused.Placeholder = t.Muted
 	styles.Blurred = styles.Focused
 	input.SetStyles(styles)
-	if prober == nil {
-		prober = upbridge.DefaultProber()
-	}
 	return Model{
 		theme:          t,
-		prober:         prober,
+		start:          startup{access: access, check: wkspace.CheckWorkspace, verify: verifyProfile},
+		prober:         upbridge.DefaultProber(),
 		ctx:            ctx,
 		mode:           modeSelectFlow,
 		flows:          upbridge.Flows(),
@@ -306,6 +302,15 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 func (m Model) applyAsync(msg tea.Msg) (Model, tea.Cmd, bool) {
 	switch msg := msg.(type) {
+	case profileMsg:
+		next, cmd := m.applyProfile(msg)
+		return next, cmd, true
+	case deviceMsg:
+		next, cmd := m.applyDevice(msg)
+		return next, cmd, true
+	case workspaceMsg:
+		next, cmd := m.applyWorkspace(msg)
+		return next, cmd, true
 	case probeMsg:
 		next, cmd := m.applyProbe(msg)
 		return next, cmd, true
@@ -408,6 +413,16 @@ func (m Model) updateNonKey(msg tea.Msg) (Model, tea.Cmd) {
 
 func (m Model) updateByMode(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch m.mode {
+	case modeSignIn:
+		return m.updateSignIn(action, key)
+	case modeWorkspace:
+		if action == keyActionBack {
+			return m.backToChecks()
+		}
+		if action == keyActionConfirm && m.start.pending == nil {
+			return m.beginWorkspace()
+		}
+		return m, nil
 	case modeSelected:
 		return m.updateSelected(action)
 	case modeRunning, modeDeploying:
@@ -436,8 +451,6 @@ func (m Model) updateByMode(action keyAction, key tea.KeyPressMsg) (Model, tea.C
 		return m.updateSelectSCM(action, key)
 	case modeSetupGit:
 		return m.updateSetupGit(action, key)
-	case modeCLITip:
-		return m.updateCLITip(action)
 	case modeProviderForm:
 		return m.updateProviderForm(action, key)
 	case modeRunPreflights, modeProbing, modeLoadInstances:
@@ -497,12 +510,7 @@ func (m Model) updateIgnorePreflights(action keyAction, key tea.KeyPressMsg) (Mo
 	opts := ignorePreflightOptions()
 	switch action {
 	case keyActionBack:
-		m.mode = modeSelectFlow
-		m.flow = upbridge.Flow{}
-		m.ignorePreflights = false
-		m.ignoreAsked = false
-		m.cursor = 0
-		return m, nil
+		return m.backToLogin()
 	case keyActionUp:
 		if m.cursor > 0 {
 			m.cursor--
@@ -532,28 +540,7 @@ func (m Model) updateIgnorePreflights(action keyAction, key tea.KeyPressMsg) (Mo
 func (m Model) updateSelectProvider(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch action {
 	case keyActionBack:
-		m.err = nil
-		if m.flow.Cloud {
-			m.resetConsoleInput()
-			if len(m.instances) > 1 {
-				m.mode = modeSelectInstance
-				priorURL, _ := m.readPriorConsole()
-				m.cursor = upbridge.DefaultInstanceIndex(m.instances, priorURL)
-				return m, nil
-			}
-			m.mode = modeIgnorePreflights
-			m.cursor = 0
-			if m.ignorePreflights {
-				m.cursor = 1
-			}
-			return m, nil
-		}
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		return m, nil
+		return m.backToChecks()
 	case keyActionUp:
 		if m.cursor > 0 {
 			m.cursor--
@@ -621,11 +608,7 @@ func (m Model) beginAlreadyInit() (Model, tea.Cmd) {
 	ws, err := load()
 	if err != nil {
 		m.err = err
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
+		m.mode = modeWorkspace
 		return m, nil
 	}
 	m.alreadyInit = true
@@ -639,7 +622,7 @@ func (m Model) beginAlreadyInit() (Model, tea.Cmd) {
 	m.appDomainConfigured = ws.AppDomainConfigured
 	m.provider = providerFromID(m.providers, ws.ProviderID)
 	m.formValues = formValuesFromWorkspace(ws)
-	m.formFields = upbridge.ProviderFormFields(ws.ProviderID)
+	m.formFields = m.flow.ProviderFields(upbridge.ProviderFormFields(ws.ProviderID))
 	m.credSummary = "workspace.yaml · already initialized"
 	m.err = nil
 	m.mode = modeAlreadyInit
@@ -686,21 +669,7 @@ func (m Model) updateAlreadyInit(action keyAction) (Model, tea.Cmd) {
 		m.formFields = nil
 		m.formValues = nil
 		m.credSummary = ""
-		if m.flow.Cloud {
-			m.resetConsoleInput()
-			if len(m.instances) > 1 {
-				m.mode = modeSelectInstance
-				priorURL, _ := m.readPriorConsole()
-				m.cursor = upbridge.DefaultInstanceIndex(m.instances, priorURL)
-				return m, nil
-			}
-		}
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		return m, nil
+		return m.backToChecks()
 	case keyActionConfirm:
 		m.mode = modeEnsuringInit
 		m.err = nil
@@ -739,7 +708,7 @@ func (m Model) applyEnsureInit(msg ensureInitMsg) (Model, tea.Cmd) {
 func (m Model) updateProviderForm(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch action {
 	case keyActionBack:
-		m.formInput.Blur()
+		m.resetConsoleInput()
 		m.mode = modeSelectProvider
 		m.provider = upbridge.Provider{}
 		m.formFields = nil
@@ -756,6 +725,9 @@ func (m Model) updateProviderForm(action keyAction, key tea.KeyPressMsg) (Model,
 			return m.confirmSelectOption()
 		}
 		m.saveFormField()
+		if !m.validateField() {
+			return m, nil
+		}
 		return m.advanceForm()
 	case keyActionDown:
 		if m.currentIsSelect() {
@@ -766,6 +738,9 @@ func (m Model) updateProviderForm(action keyAction, key tea.KeyPressMsg) (Model,
 			return m, nil
 		}
 		m.saveFormField()
+		if !m.validateField() {
+			return m, nil
+		}
 		if m.formIndex < len(m.formFields)-1 {
 			m.formIndex++
 			m.applyLoadFormField()
@@ -1345,45 +1320,25 @@ func (m Model) updateAffirmDeploy(action keyAction, key tea.KeyPressMsg) (Model,
 	return m, nil
 }
 
-func (m Model) updateCLITip(action keyAction) (Model, tea.Cmd) {
-	if action == keyActionBack {
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		return m, nil
-	}
-	return m, nil
-}
-
 func (m Model) selectFlow(f upbridge.Flow) (Model, tea.Cmd) {
 	m.flow = f
-	m.err = nil
-	m.ignorePreflights = false
-	m.ignoreAsked = false
-	m.mode = modeIgnorePreflights
-	m.cursor = 0
-	return m, nil
+	m.err, m.ignorePreflights, m.cursor = nil, false, 0
+	m.instances, m.cloudInstance = nil, upbridge.ConsoleInstance{}
+	m.alreadyInit, m.appDomainConfigured = false, false
+	m.provider, m.scm = upbridge.Provider{}, upbridge.SCMProvider{}
+	m.bucketPrefix, m.pluralDNS, m.appDomain, m.scmRepo, m.probeWarn = "", "", "", "", ""
+	m.formValues, m.formFields = nil, nil
+	m.resetConsoleInput()
+	return m.loadProfile()
 }
 
 func (m Model) chooseIgnorePreflights(ignore bool) (Model, tea.Cmd) {
 	m.ignorePreflights = ignore
-	m.ignoreAsked = true
-	m.err = nil
-	if m.flow.Cloud {
-		return m.beginLoadInstances()
-	}
-	if m.flow.NeedsProvider() {
-		return m.afterCloudOrIgnoreReady()
-	}
-	m.mode = modeCLITip
-	return m, nil
+	return m.beginWorkspace()
 }
 
-// afterCloudOrIgnoreReady continues after ignore-preflights (self-hosted) or
-// Console login (cloud). If workspace.yaml exists, skip provider/git init.
-func (m Model) afterCloudOrIgnoreReady() (Model, tea.Cmd) {
+// openWorkspace resumes an existing workspace or starts provider setup.
+func (m Model) openWorkspace() (Model, tea.Cmd) {
 	check := m.hasWorkspace
 	if check == nil {
 		check = upbridge.HasWorkspace
@@ -1414,6 +1369,7 @@ func (m Model) resetConsoleInput() {
 
 func (m Model) beginLoadInstances() (Model, tea.Cmd) {
 	m.mode = modeLoadInstances
+	m.start.begin(m.ctx, "Loading Console instances…")
 	m.instances = nil
 	m.cloudInstance = upbridge.ConsoleInstance{}
 	m.err = nil
@@ -1426,37 +1382,23 @@ func (m Model) listInstancesCmd() tea.Cmd {
 	if lister == nil {
 		lister = upbridge.DefaultInstanceLister()
 	}
-	ctx := m.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := m.start.pending
 	return func() tea.Msg {
 		items, err := lister.List(ctx)
-		return instancesMsg{items: items, err: err}
+		return instancesMsg{ctx: ctx, items: items, err: err}
 	}
 }
 
 func (m Model) applyInstances(msg instancesMsg) (Model, tea.Cmd) {
-	if m.mode != modeLoadInstances {
+	if m.mode != modeLoadInstances || msg.ctx != m.start.pending {
 		return m, nil
 	}
+	m.start.stop()
 	if msg.err != nil {
-		m.err = msg.err
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		return m, nil
+		return m.backToSignIn(fmt.Errorf("could not load Console instances. Check your connection or sign in again"))
 	}
 	if len(msg.items) == 0 {
-		m.err = fmt.Errorf("no cloud instances are available for this account")
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		return m, nil
+		return m.backToSignIn(fmt.Errorf("no Console instances are available for this account. Choose another account or setup mode"))
 	}
 	m.instances = msg.items
 	m.err = nil
@@ -1471,13 +1413,7 @@ func (m Model) applyInstances(msg instancesMsg) (Model, tea.Cmd) {
 
 func (m Model) updateLoadInstances(action keyAction) (Model, tea.Cmd) {
 	if action == keyActionBack {
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		m.err = nil
-		return m, nil
+		return m.backToSignIn(nil)
 	}
 	return m, nil
 }
@@ -1485,14 +1421,7 @@ func (m Model) updateLoadInstances(action keyAction) (Model, tea.Cmd) {
 func (m Model) updateSelectInstance(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch action {
 	case keyActionBack:
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		m.err = nil
-		m.cloudInstance = upbridge.ConsoleInstance{}
-		return m, nil
+		return m.backToSignIn(nil)
 	case keyActionUp:
 		if m.cursor > 0 {
 			m.cursor--
@@ -1528,8 +1457,8 @@ func (m Model) chooseInstance(inst upbridge.ConsoleInstance) (Model, tea.Cmd) {
 func (m Model) beginConsoleLogin() (Model, tea.Cmd) {
 	m.mode = modeConsoleLogin
 	m.err = nil
-	priorURL, _ := m.readPriorConsole()
-	if upbridge.PriorConsoleMatches(priorURL, m.cloudInstance.URL) {
+	priorURL, priorToken := m.readPriorConsole()
+	if priorToken != "" && upbridge.PriorConsoleMatches(priorURL, m.cloudInstance.URL) {
 		m.resetConsoleInput()
 		m.consoleTokenMode = false
 		m.cursor = 0 // Yes keep existing
@@ -1564,12 +1493,7 @@ func (m Model) updateConsoleLogin(action keyAction, key tea.KeyPressMsg) (Model,
 			m.cursor = upbridge.DefaultInstanceIndex(m.instances, priorURL)
 			return m, nil
 		}
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		return m, nil
+		return m.backToSignIn(nil)
 	case keyActionUp:
 		if m.cursor > 0 {
 			m.cursor--
@@ -1605,8 +1529,8 @@ func (m Model) chooseConsoleCreds(keep bool) (Model, tea.Cmd) {
 func (m Model) updateConsoleToken(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch action {
 	case keyActionBack:
-		priorURL, _ := m.readPriorConsole()
-		if upbridge.PriorConsoleMatches(priorURL, m.cloudInstance.URL) {
+		priorURL, priorToken := m.readPriorConsole()
+		if priorToken != "" && upbridge.PriorConsoleMatches(priorURL, m.cloudInstance.URL) {
 			m.resetConsoleInput()
 			m.consoleTokenMode = false
 			m.cursor = 0
@@ -1619,12 +1543,7 @@ func (m Model) updateConsoleToken(action keyAction, key tea.KeyPressMsg) (Model,
 			m.cursor = upbridge.DefaultInstanceIndex(m.instances, priorURL)
 			return m, nil
 		}
-		m.mode = modeIgnorePreflights
-		m.cursor = 0
-		if m.ignorePreflights {
-			m.cursor = 1
-		}
-		return m, nil
+		return m.backToSignIn(nil)
 	case keyActionConfirm:
 		token := strings.TrimSpace(m.formInput.Value())
 		if token == "" {
@@ -1647,14 +1566,6 @@ func (m Model) finishConsoleLogin(newToken string) (Model, tea.Cmd) {
 	if newToken != "" {
 		token = newToken
 		confURL = url
-		save := m.saveConsole
-		if save == nil {
-			save = upbridge.SaveConsoleConfig
-		}
-		if err := save(url, token); err != nil {
-			m.err = err
-			return m, nil
-		}
 	} else if !upbridge.PriorConsoleMatches(priorURL, url) {
 		m.err = fmt.Errorf("console credentials do not match the selected instance")
 		return m, nil
@@ -1663,14 +1574,27 @@ func (m Model) finishConsoleLogin(newToken string) (Model, tea.Cmd) {
 		confURL = url
 	}
 
+	if strings.TrimSpace(token) == "" {
+		return m.beginConsoleToken()
+	}
 	if err := upbridge.ValidateConsoleConfig(m.instances, console.Config{Url: confURL, Token: token}); err != nil {
 		m.err = err
 		return m, nil
 	}
 
+	if newToken != "" {
+		save := m.saveConsole
+		if save == nil {
+			save = upbridge.SaveConsoleConfig
+		}
+		if err := save(url, token); err != nil {
+			m.err = err
+			return m, nil
+		}
+	}
 	m.resetConsoleInput()
 	m.err = nil
-	return m.afterCloudOrIgnoreReady()
+	return m.afterLogin()
 }
 
 func (m Model) beginProviderForm(p upbridge.Provider) (Model, tea.Cmd) {
@@ -1704,16 +1628,9 @@ func (m Model) applyProbe(msg probeMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	if msg.err != nil {
-		// Credential/GetProvider failure. With --ignore-preflights the CLI warns and
-		// continues to the git Affirm — it does not open a region survey.
-		m.probeWarn = msg.err.Error()
-		if m.ignorePreflights {
-			m.err = nil
-			m.formFields = nil
-			m.formValues = nil
-			m.mode = modeIgnoreContinue
-			return m, nil
-		}
+		// An ignored permission check can use a completed form. A failed
+		// credential probe cannot supply the required survey values.
+		m.probeWarn = ""
 		m.err = msg.err
 		m.mode = modeSelectProvider
 		m.cursor = 0
@@ -1732,18 +1649,18 @@ func (m Model) applyProbe(msg probeMsg) (Model, tea.Cmd) {
 
 func (m Model) submitProviderForm() (Model, tea.Cmd) {
 	m.formInput.Blur()
-	if err := upbridge.ValidateProviderForm(m.provider.ID, m.formValues); err != nil {
-		m.err = err
-		for i, field := range m.formFields {
-			if field.Key == "cluster" || (field.Required && strings.TrimSpace(m.formValues[field.Key]) == "") {
-				m.formIndex = i
-				m.applyLoadFormField()
-				break
-			}
+	for i, field := range m.formFields {
+		if err := field.Validate(m.formValues[field.Key]); err != nil {
+			m.err = err
+			m.formIndex = i
+			m.applyLoadFormField()
+			return m, nil
 		}
-		return m, nil
 	}
 	m.err = nil
+	if m.flow.DryRun {
+		return m.beginAfterPreflight()
+	}
 	m.mode = modeRunPreflights
 	return m, tea.Batch(m.spinner.Tick, m.preflightCmd())
 }
@@ -2120,11 +2037,11 @@ func scmShortcut(id string) string {
 
 func (m Model) openForm(fields []upbridge.FormField) Model {
 	m.mode = modeProviderForm
-	m.formFields = fields
+	m.formFields = m.flow.ProviderFields(fields)
 	m.formIndex = 0
 	m.formValues = map[string]string{}
 	m.freeTextKeys = map[string]bool{}
-	for _, field := range fields {
+	for _, field := range m.formFields {
 		if field.Default != "" {
 			m.formValues[field.Key] = field.Default
 		}
@@ -2221,6 +2138,12 @@ func (m Model) refreshFieldOptions(fieldKey string) tea.Cmd {
 	}
 }
 
+func (m *Model) validateField() bool {
+	field := m.formFields[m.formIndex]
+	m.err = field.Validate(m.formValues[field.Key])
+	return m.err == nil
+}
+
 func (m *Model) saveFormField() {
 	if m.formValues == nil {
 		m.formValues = map[string]string{}
@@ -2240,6 +2163,11 @@ func (m *Model) applyLoadFormField() {
 		return
 	}
 	field := m.formFields[m.formIndex]
+	m.formInput.EchoMode = textinput.EchoNormal
+	if field.Key == "database" {
+		m.formInput.EchoMode = textinput.EchoPassword
+		m.formInput.EchoCharacter = '*'
+	}
 	m.formInput.SetValue(m.formValues[field.Key])
 	m.formInput.Placeholder = field.Placeholder
 	if m.formInput.Placeholder == "" {
@@ -2336,6 +2264,9 @@ func providerShortcut(id string) string {
 
 func formValue(values map[string]string, key string) string {
 	if v := strings.TrimSpace(values[key]); v != "" {
+		if key == "database" {
+			return "********"
+		}
 		return v
 	}
 	return "—"

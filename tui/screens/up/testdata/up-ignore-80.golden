@@ -1,15 +1,15 @@
-  Plural  Up                                               step 2 · preflights
+  Plural  Up                                                  Preflight checks
   ────────────────────────────────────────────────────────────────────────────
 
   ╭─ › Preflight checks ─────────────────────────────────────────────────────╮
   │ Mode  Self-hosted                                                        │
   │       plural up                                                          │
   │                                                                          │
-  │ After provider setup, run provider.Preflights() (IAM, permissions, …)?   │
-  │ Ignore = warn and continue — same as plural up --ignore-preflights.      │
-  │ Credential login + region survey still run first (CLI GetProvider).      │
+  │ How should setup handle failed permission checks?                        │
+  │ Ignore lets you continue with a warning.                                 │
+  │ You still need valid credentials and a working Git setup.                │
   │                                                                          │
-  │ › [x] r   Run checks  stop if provider.Preflights() fail (default)       │
+  │ › [x] r   Run checks  stop if permission checks fail (default)           │
   │   [ ] i   Ignore      warn and continue (--ignore-preflights)            │
   │                                                                          │
   │                                                                          │
@@ -21,4 +21,4 @@
 
 
 
-  ↑/↓ · enter · esc mode
+  ↑/↓ · enter · esc back

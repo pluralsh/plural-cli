@@ -2,6 +2,8 @@ package up
 
 import (
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 )
 
@@ -29,15 +31,51 @@ func validateClusterName(name string) error {
 // ValidateProviderForm checks required self-hosted provider fields.
 func ValidateProviderForm(providerID string, values map[string]string) error {
 	for _, field := range ProviderFormFields(providerID) {
-		val := strings.TrimSpace(values[field.Key])
-		if field.Required && val == "" {
-			return fmt.Errorf("%s is required", field.Label)
+		if err := field.Validate(values[field.Key]); err != nil {
+			return err
 		}
-		if field.Key == "cluster" {
-			if err := validateClusterName(val); err != nil {
-				return err
-			}
-		}
+	}
+	return nil
+}
+
+// ProviderFields drops self-hosted Console settings when Plural hosts the Console.
+func (f Flow) ProviderFields(fields []FormField) []FormField {
+	if !f.Cloud {
+		return fields
+	}
+	return slices.DeleteFunc(slices.Clone(fields), func(field FormField) bool {
+		return field.Key == "database" || field.Key == "domain"
+	})
+}
+
+// validateKubeconfig checks the same path the workspace writer will read.
+func validateKubeconfig(path string) error {
+	file, err := expandPath(strings.TrimSpace(path))
+	if err != nil {
+		return err
+	}
+	stat, err := os.Stat(file)
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() == 0 {
+		return fmt.Errorf("choose a readable, non-empty kubeconfig file")
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return fmt.Errorf("cannot read the kubeconfig file. Check its permissions")
+	}
+	return f.Close()
+}
+
+// Validate checks a single value so the wizard can focus the invalid field.
+func (field FormField) Validate(value string) error {
+	value = strings.TrimSpace(value)
+	if field.Required && value == "" {
+		return fmt.Errorf("%s is required", field.Label)
+	}
+	switch field.Key {
+	case "kubeconfig":
+		return validateKubeconfig(value)
+	case "cluster":
+		return validateClusterName(value)
 	}
 	return nil
 }

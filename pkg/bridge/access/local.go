@@ -42,6 +42,15 @@ func (r *LocalRepository) readRegistry() (State, error) {
 	return state, nil
 }
 
+// ReadActiveApp returns the selected account without accessing credentials.
+func (r *LocalRepository) ReadActiveApp() (Profile, bool) {
+	state, err := r.readRegistry()
+	if err != nil || state.ActiveProfileID == "" {
+		return Profile{}, false
+	}
+	return findProfile(state.Profiles, state.ActiveProfileID)
+}
+
 // ReadActiveConsole reads only the saved profile metadata, without running
 // the legacy import or accessing the credential store.
 func (r *LocalRepository) ReadActiveConsole() (ConsoleProfile, bool) {
@@ -78,8 +87,10 @@ func (r *LocalRepository) Load(ctx context.Context) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	if err := r.save(state); err != nil {
-		return State{}, err
+	if len(state.Profiles) > 0 || len(state.ConsoleProfiles) > 0 {
+		if err := r.save(state); err != nil {
+			return State{}, err
+		}
 	}
 	return state, nil
 }

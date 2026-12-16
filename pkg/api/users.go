@@ -42,6 +42,9 @@ func (client *client) Me() (*Me, error) {
 	if err != nil {
 		return nil, err
 	}
+	if resp == nil || resp.Me == nil {
+		return nil, fmt.Errorf("no signed-in Plural account")
+	}
 	return &Me{
 		Id:                 resp.Me.ID,
 		Email:              resp.Me.Email,

@@ -37,16 +37,19 @@ func (s LocalSource) Read(ctx context.Context) (Snapshot, error) {
 }
 
 func (s LocalSource) readAppProfile() AppProfile {
-	if !config.Exists() {
+	var profile AppProfile
+	if active, ok := access.NewLocalRepository("", nil).ReadActiveApp(); ok {
+		profile = AppProfile{Configured: true, Name: active.Name, Email: active.Email, Endpoint: config.PluralUrl(active.Endpoint)}
+	} else if config.Exists() {
+		conf := config.Read()
+		profile = AppProfile{
+			Configured: conf.Email != "" || conf.Token != "",
+			Name:       lo.CoalesceOrEmpty(conf.ProfileName(), "active"),
+			Email:      conf.Email,
+			Endpoint:   conf.BaseUrl(),
+		}
+	} else {
 		return AppProfile{}
-	}
-
-	conf := config.Read()
-	profile := AppProfile{
-		Configured: conf.Email != "" || conf.Token != "",
-		Name:       lo.CoalesceOrEmpty(conf.ProfileName(), "active"),
-		Email:      conf.Email,
-		Endpoint:   conf.BaseUrl(),
 	}
 	if profiles, err := config.Profiles(); err == nil {
 		profile.SavedProfiles = len(profiles)

@@ -1,4 +1,4 @@
-  Plural  Up                                                 step 3 · provider
+  Plural  Up                                                    Cloud provider
   ────────────────────────────────────────────────────────────────────────────
 
   ╭─ › Cloud provider ───────────────────────────────────────────────────────╮
@@ -6,8 +6,8 @@
   │ Preflights   run (default)                                               │
   │              plural up                                                   │
   │                                                                          │
-  │ Select the cloud provider (same list as plural up init).                 │
-  │ Next: verify credentials · fetch regions/projects.                       │
+  │ Choose a cloud provider or use an existing Kubernetes cluster.           │
+  │ Cloud providers require credentials before setup.                        │
   │                                                                          │
   │ › 1  a   AWS     Amazon Web Services                                     │
   │   2  z   Azure   Microsoft Azure                                         │
@@ -21,4 +21,4 @@
 
 
 
-  ↑/↓ · enter · esc preflights
+  ↑/↓ · enter · esc back

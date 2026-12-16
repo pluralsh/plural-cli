@@ -2,7 +2,7 @@
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   ╭─ › Plan ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-  │ ✓ Continuing plural up init                                                                                      │
+  │ ✓ Review your workspace settings                                                                                 │
   │                                                                                                                  │
   │ Mode         Self-hosted                                                                                         │
   │ Preflights   ignored (--ignore-preflights)                                                                       │
@@ -16,7 +16,7 @@
   │ Equivalent CLI                                                                                                   │
   │   plural up --ignore-preflights                                                                                  │
   │                                                                                                                  │
-  │ Enter to Flush workspace.yaml + Generate, then Deploy.                                                           │
+  │ Press Enter to generate files. You can review them before deploying.                                             │
   │                                                                                                                  │
   ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 

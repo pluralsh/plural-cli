@@ -22,8 +22,12 @@ func (m Model) View(width, height int) string {
 
 func (m Model) headerStatus() string {
 	switch m.mode {
+	case modeSignIn:
+		return m.theme.Muted.Render("Plural account")
+	case modeWorkspace:
+		return m.theme.Muted.Render("Workspace")
 	case modeIgnorePreflights:
-		return m.theme.Muted.Render("step 2 · preflights")
+		return m.theme.Muted.Render("Preflight checks")
 	case modeLoadInstances:
 		return m.theme.Muted.Render("loading Console instances…")
 	case modeSelectInstance:
@@ -31,11 +35,11 @@ func (m Model) headerStatus() string {
 	case modeConsoleLogin:
 		return m.headerConsoleLogin()
 	case modeSelectProvider:
-		return m.theme.Muted.Render("step 3 · provider")
+		return m.theme.Muted.Render("Cloud provider")
 	case modeProbing:
 		return m.theme.Muted.Render("checking credentials…")
 	case modeProviderForm:
-		return m.theme.Muted.Render("step 4 · " + m.provider.ID)
+		return m.theme.Muted.Render("Provider setup · " + m.provider.Title)
 	case modeRunPreflights:
 		return m.theme.Muted.Render("running preflights…")
 	case modeIgnoreContinue:
@@ -57,11 +61,11 @@ func (m Model) headerStatus() string {
 	case modeAppDomain:
 		return m.theme.Muted.Render("step · app domain")
 	case modeAffirmDeploy:
-		return m.theme.Muted.Render("step · deploy Affirm")
+		return m.theme.Muted.Render("Confirm deployment")
 	case modeSelected:
 		return m.headerSelected()
 	case modeRunning:
-		return m.theme.Muted.Render("running Flush + Generate…")
+		return m.theme.Muted.Render("generating workspace files…")
 	case modeDone:
 		return m.headerDone()
 	case modeDeploying:
@@ -70,10 +74,8 @@ func (m Model) headerStatus() string {
 		return m.theme.Muted.Render("commit checkpoint")
 	case modeComplete:
 		return m.headerComplete()
-	case modeCLITip:
-		return m.theme.Muted.Render(m.flow.ID)
 	default:
-		return m.theme.Muted.Render("step 1 · mode")
+		return m.theme.Muted.Render("Setup mode")
 	}
 }
 
@@ -110,10 +112,10 @@ func (m Model) headerComplete() string {
 
 func (m Model) viewPlan(width int) (string, string) {
 	lines := []string{
-		m.theme.Success.Render("✓ Continuing plural up init"),
+		m.theme.Success.Render("✓ Review your workspace settings"),
 		"",
 		"Mode         " + m.flow.Title,
-		"Preflights   " + yesNoLabel(m.ignorePreflights),
+		"Preflights   " + m.checksLabel(),
 	}
 	if m.cloudInstance.Name != "" {
 		lines = append(lines, "Console      "+m.cloudInstance.Name)
@@ -184,28 +186,16 @@ func (m Model) viewPlan(width int) (string, string) {
 }
 
 func (m Model) planNextHint() string {
-	switch {
-	case m.flow.DryRun && m.alreadyInit && m.flow.Cloud:
-		return "Enter to ImportCluster + Generate only (skip Flush, no Deploy)."
-	case m.flow.DryRun && m.alreadyInit:
-		return "Enter to Generate only (skip Flush, no Deploy — --dry-run)."
-	case m.flow.DryRun && m.flow.Cloud:
-		return "Enter to Flush + ImportCluster + Generate only (no Deploy — --cloud --dry-run)."
-	case m.flow.DryRun:
-		return "Enter to Flush + Generate only (no Deploy — --dry-run)."
-	case m.alreadyInit && m.flow.Cloud:
-		return "Enter to ImportCluster + Generate (skip Flush), then Deploy."
-	case m.alreadyInit:
-		return "Enter to Generate (skip Flush — workspace.yaml exists), then Deploy."
-	case m.flow.Cloud:
-		return "Enter to Flush + ImportCluster + Generate, then Deploy."
-	default:
-		return "Enter to Flush workspace.yaml + Generate, then Deploy."
+	if m.flow.DryRun {
+		return "Press Enter to generate files without deploying."
 	}
+	return "Press Enter to generate files. You can review them before deploying."
 }
 
 func (m Model) bodyAndHelp(width, height int) (string, string) {
 	switch m.mode {
+	case modeSignIn, modeWorkspace:
+		return m.viewStartup(width)
 	case modeSelected:
 		return m.viewPlan(width)
 	case modeRunning:
@@ -218,8 +208,6 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 		return m.viewDeployCommit(width, height)
 	case modeComplete:
 		return m.viewDeployComplete(width, height)
-	case modeCLITip:
-		return m.viewCLITip(width)
 	case modeLoadInstances:
 		return m.viewLoadInstances(width)
 	case modeSelectInstance:
@@ -264,12 +252,12 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 func (m Model) viewGenerating(width, height int) (string, string) {
 	panelH, logN := logPanelBudget(height, 4)
 	lines := []string{
-		m.spinner.View() + " " + m.theme.Muted.Render("Running Flush + Generate…"),
+		m.spinner.View() + " " + m.theme.Muted.Render("Generating workspace files…"),
 		"",
 	}
 	if m.flow.DryRun {
 		lines = append(lines,
-			m.theme.Muted.Render("Dry-run: generate only — output streams below (no Deploy)."),
+			m.theme.Muted.Render("Generating files without deploying."),
 			"",
 		)
 	} else {
@@ -294,7 +282,7 @@ func (m Model) viewGenerateDone(width, height int) (string, string) {
 		)
 	case m.flow.DryRun:
 		lines = append(lines,
-			m.theme.Success.Render("✓ Dry-run finished — no Deploy will run"),
+			m.theme.Success.Render("✓ Dry-run finished without deploying."),
 			m.theme.Muted.Render("Scroll logs below · esc returns to Plan"),
 			"",
 		)
@@ -333,7 +321,7 @@ func (m Model) viewDeployCommit(width, height int) (string, string) {
 	lines := make([]string, 0, 6+logN)
 	lines = append(lines,
 		m.theme.Muted.Render("==> Enter a commit message to push your configuration"),
-		m.theme.Muted.Render("Same checkpoint as plural up (after management terraform)."),
+		m.theme.Muted.Render("The management cluster infrastructure is ready."),
 		"",
 		"› Message",
 		"  "+m.formInput.View(),
@@ -365,44 +353,27 @@ func (m Model) viewDeployComplete(width, height int) (string, string) {
 	return page.Panel(m.theme, "Deploy complete", lines, width, panelH, true), "↑/↓ scroll · e export · esc back"
 }
 
-func (m Model) viewCLITip(width int) (string, string) {
-	lines := []string{
-		m.theme.Muted.Render(m.flow.Title + " is not fully wired in the TUI yet."),
-		m.theme.Muted.Render("Use the CLI for this path, or pick Self-hosted / Plural Cloud."),
-		"",
-		"Mode         " + m.flow.Title,
-		m.theme.Muted.Render("             " + m.flow.Blurb),
-		"Preflights   " + yesNoLabel(m.ignorePreflights),
-		"",
-		m.theme.Muted.Render("Equivalent CLI"),
-		"  " + m.cli(),
-		"",
-		m.theme.Muted.Render("Dry-run wizards land in a later step."),
-	}
-	return page.Panel(m.theme, "Coming next", lines, width, 14, true), "esc change preflights · ctrl+c quit"
-}
-
 func (m Model) viewLoadInstances(width int) (string, string) {
 	lines := []string{
 		"Mode  " + m.flow.Title,
 		"",
-		m.spinner.View() + " " + m.theme.Muted.Render("Fetching Console instances (GetConsoleInstances)…"),
-		m.theme.Muted.Render("Same list plural up --cloud uses in choseCluster."),
+		m.spinner.View() + " " + m.theme.Muted.Render("Fetching Console instances…"),
+		m.theme.Muted.Render("Looking for Consoles available to your Plural account."),
 	}
 	return page.Panel(m.theme, "Plural Cloud", lines, width, 10, true), "esc cancel"
 }
 
 func (m Model) viewSelectInstance(width int) (string, string) {
 	lines := []string{
-		m.theme.Muted.Render("Select one of the following clusters:"),
-		m.theme.Muted.Render("Same survey as plural up --cloud choseCluster."),
+		m.theme.Muted.Render("Choose the Console for your management cluster."),
+		m.theme.Muted.Render("You will need a Console access token."),
 		"",
 	}
 	lines = append(lines, m.instanceLines(width)...)
 	if m.err != nil {
 		lines = append(lines, "", m.theme.Danger.Render(m.err.Error()))
 	}
-	help := "↑/↓ · 1–n · enter · esc preflights"
+	help := "↑/↓ · 1–n · enter · esc back"
 	return page.Panel(m.theme, "Console instance", lines, width, 14, true), help
 }
 
@@ -429,7 +400,7 @@ func (m Model) viewConsoleLogin(width int) (string, string) {
 		"",
 		m.theme.Muted.Render(fmt.Sprintf("You've already configured your console at %s,", truncate(priorURL, max(24, width-8)))),
 		m.theme.Muted.Render("continue using those credentials?"),
-		m.theme.Muted.Render("Same Affirm as HandleCdLogin (PLURAL_CD_USE_EXISTING_CREDENTIALS)."),
+		m.theme.Muted.Render("Choose No to enter a different token."),
 		"",
 	}
 	lines = append(lines, m.consoleCredLines(width)...)
@@ -443,22 +414,22 @@ func (m Model) viewSetupGit(width int) (string, string) {
 	lines := []string{}
 	if m.probeWarn != "" {
 		lines = append(lines,
-			m.theme.Muted.Render("Preflight checks failed, but continuing because --ignore-preflights was specified."),
-			m.theme.Muted.Render("Please note that you may encounter issues later on during provisioning."),
+			m.theme.Muted.Render("You chose to continue despite failed permission checks."),
+			m.theme.Muted.Render("Deployment may fail until you resolve the warning."),
 			m.theme.Danger.Render("Warning: "+truncate(strings.Split(m.probeWarn, "\n")[0], max(20, width-12))),
 			"",
 		)
 	}
 	if m.inGitRepo {
 		lines = append(lines,
-			m.theme.Muted.Render("Already inside a git work tree — plural up skips Affirm / scm.Setup."),
-			m.theme.Muted.Render("Continue with the rest of init (domain / workspace)?"),
+			m.theme.Muted.Render("This directory is already in a Git repository."),
+			m.theme.Muted.Render("Continue setting up your workspace?"),
 			"",
 		)
 	} else {
 		lines = append(lines,
 			m.theme.Muted.Render(upbridge.SetupGitPrompt),
-			m.theme.Muted.Render("Same Affirm as plural up / init (PLURAL_INIT_AFFIRM_SETUP_REPO)."),
+			m.theme.Muted.Render("Choose Yes to connect a Git provider and create a repository."),
 			"",
 		)
 	}
@@ -473,8 +444,8 @@ func (m Model) viewSetupGit(width int) (string, string) {
 func (m Model) viewAffirmDeploy(width int) (string, string) {
 	lines := []string{
 		m.theme.Muted.Render("Are you ready to set up your initial management cluster?"),
-		m.theme.Muted.Render("You can check the generated terraform/helm to confirm everything looks good first."),
-		m.theme.Muted.Render("Same Affirm as plural up (PLURAL_UP_AFFIRM_DEPLOY)."),
+		m.theme.Muted.Render("You can check the generated Terraform and Helm files first."),
+		m.theme.Muted.Render("You can review the plan before deploying."),
 		"",
 	}
 	lines = append(lines, m.affirmDeployLines(width)...)
@@ -486,8 +457,8 @@ func (m Model) viewAffirmDeploy(width int) (string, string) {
 
 func (m Model) viewIgnoreContinue(width int) (string, string) {
 	lines := []string{
-		m.theme.Muted.Render("Preflight checks failed, but continuing because --ignore-preflights was specified."),
-		m.theme.Muted.Render("Please note that you may encounter issues later on during provisioning."),
+		m.theme.Muted.Render("You chose to continue despite failed permission checks."),
+		m.theme.Muted.Render("Deployment may fail until you resolve the warning."),
 		"",
 		m.theme.Danger.Render("Warning: " + truncate(m.probeWarn, max(20, width-12))),
 		"",
@@ -496,17 +467,17 @@ func (m Model) viewIgnoreContinue(width int) (string, string) {
 		"Preflights   " + yesNoLabel(true),
 		"",
 		m.theme.Muted.Render("Press enter to continue."),
-		m.theme.Muted.Render("Next: Configure (self-hosted) → git Affirm → scm.Setup → domain → plan."),
+		m.theme.Muted.Render("Review your configuration before proceeding."),
 	}
 	return page.Panel(m.theme, "Continuing with warning", lines, width, 14, true), "enter continue · esc back"
 }
 
 func (m Model) viewAlreadyInit(width int) (string, string) {
 	lines := []string{
-		m.theme.Success.Render("Found workspace.yaml, skipping init as this repo has already been initialized"),
+		m.theme.Success.Render("Found an existing workspace.yaml."),
 		"",
-		m.theme.Muted.Render("Same path as plural up when workspace.yaml is present."),
-		m.theme.Muted.Render("Next: ensure domain / branch → app domain → deploy Affirm → Generate."),
+		m.theme.Muted.Render("Setup will reuse the provider and cluster settings in this file."),
+		m.theme.Muted.Render("Review the existing workspace before continuing."),
 		"",
 		"Mode         " + m.flow.Title,
 		"Provider     " + m.provider.Title + " (" + m.provider.ID + ")",
@@ -526,7 +497,7 @@ func (m Model) viewAlreadyInit(width int) (string, string) {
 func (m Model) viewEnsuringInit(width int) (string, string) {
 	lines := []string{
 		m.spinner.View() + " " + m.theme.Muted.Render("Checking domain…"),
-		m.theme.Muted.Render("ensureWorkspace — Plural DNS / branch / .gitignore"),
+		m.theme.Muted.Render("Checking Plural DNS, the Git branch and .gitignore."),
 	}
 	return page.Panel(m.theme, "Workspace check", lines, width, 10, true), "please wait"
 }
@@ -534,7 +505,7 @@ func (m Model) viewEnsuringInit(width int) (string, string) {
 func (m Model) viewBucketPrefix(width int) (string, string) {
 	lines := []string{
 		m.theme.Muted.Render(upbridge.BucketPrefixPrompt),
-		m.theme.Muted.Render("Same as plural up Configure (workspace bucket naming)."),
+		m.theme.Muted.Render("This prefix identifies your workspace storage bucket."),
 		"",
 		"› Prefix",
 		"  " + m.formInput.View(),
@@ -548,7 +519,7 @@ func (m Model) viewBucketPrefix(width int) (string, string) {
 func (m Model) viewPluralSubdomain(width int) (string, string) {
 	lines := []string{
 		m.theme.Muted.Render(upbridge.PluralSubdomainPrompt),
-		m.theme.Muted.Render("Registers subdomain.onplural.sh (CreateDomain)."),
+		m.theme.Muted.Render("Press Enter to register this subdomain with Plural."),
 		"",
 		"› Subdomain",
 		"  " + m.formInput.View(),
@@ -563,8 +534,8 @@ func (m Model) viewRunPreflights(width int) (string, string) {
 	lines := []string{
 		"Provider  " + m.provider.Title,
 		"",
-		m.spinner.View() + " " + m.theme.Muted.Render("Running provider.Preflights()…"),
-		m.theme.Muted.Render("IAM / permissions checks — skipped on failure if --ignore-preflights."),
+		m.spinner.View() + " " + m.theme.Muted.Render("Checking provider permissions…"),
+		m.theme.Muted.Render("Checking access to the resources required for setup."),
 	}
 	return page.Panel(m.theme, "Preflight checks", lines, width, 10, true), "esc cancel"
 }
@@ -572,8 +543,8 @@ func (m Model) viewRunPreflights(width int) (string, string) {
 func (m Model) viewSelectSCM(width int) (string, string) {
 	lines := make([]string, 0, 3+len(m.scms))
 	lines = append(lines,
-		m.theme.Muted.Render("Select the SCM provider to use for your repository:"),
-		m.theme.Muted.Render("Same first prompt as scm.Setup() in plural up."),
+		m.theme.Muted.Render("Select a Git provider for your repository."),
+		m.theme.Muted.Render("Choose where to host the new repository."),
 		"",
 	)
 	lines = append(lines, m.scmLines(width)...)
@@ -637,30 +608,50 @@ func (m Model) viewProbing(width int) (string, string) {
 		"Provider  " + m.provider.Title,
 		"",
 		m.spinner.View() + " " + m.theme.Muted.Render("Checking credentials and fetching regions…"),
-		m.theme.Muted.Render("Same checks plural up runs before the provider survey."),
+		m.theme.Muted.Render("This may take a few seconds."),
 	}
 	return page.Panel(m.theme, "Provider setup", lines, width, 10, true), "esc cancel"
+}
+
+func (m Model) checksLabel() string {
+	if m.flow.DryRun {
+		return "skipped for dry-run"
+	}
+	return yesNoLabel(m.ignorePreflights)
+}
+
+func providerHint(id string) string {
+	switch id {
+	case "aws":
+		return "Check your AWS profile or run aws sso login."
+	case "azure":
+		return "Run az login and select a subscription."
+	case "gcp":
+		return "Run gcloud auth application-default login."
+	default:
+		return "Check your provider settings."
+	}
 }
 
 func (m Model) viewSelectProvider(width int) (string, string) {
 	intro := make([]string, 0, 7+8)
 	intro = append(intro,
 		"Mode         "+m.flow.Title,
-		"Preflights   "+yesNoLabel(m.ignorePreflights),
+		"Preflights   "+m.checksLabel(),
 		m.theme.Muted.Render("             "+m.cli()),
 		"",
-		m.theme.Muted.Render("Select the cloud provider (same list as plural up init)."),
-		m.theme.Muted.Render("Next: verify credentials · fetch regions/projects."),
+		m.theme.Muted.Render("Choose a cloud provider or use an existing Kubernetes cluster."),
+		m.theme.Muted.Render("Cloud providers require credentials before setup."),
 		"",
 	)
 	intro = append(intro, m.providerLines(width)...)
 	if m.err != nil {
-		intro = append(intro, "", m.theme.Danger.Render(m.err.Error()))
-		intro = append(intro, m.theme.Muted.Render("Fix credentials, or choose Ignore to warn and continue without the region survey."))
+		intro = append(intro, "", m.theme.Danger.Render("Could not verify "+m.provider.Title+" access. Select the provider again to retry."))
+		intro = append(intro, m.theme.Muted.Render(providerHint(m.provider.ID)))
 	}
-	help := "↑/↓ select · 1–4 / letter · enter · esc preflights"
+	help := "↑/↓ select · 1–4 / letter · enter · esc back"
 	if width < 100 {
-		help = "↑/↓ · enter · esc preflights"
+		help = "↑/↓ · enter · esc back"
 	}
 	return page.Panel(m.theme, "Cloud provider", intro, width, 16, true), help
 }
@@ -671,15 +662,15 @@ func (m Model) viewIgnorePreflights(width int) (string, string) {
 		"Mode  "+m.flow.Title,
 		m.theme.Muted.Render("      "+m.flow.CLI(false)),
 		"",
-		m.theme.Muted.Render("After provider setup, run provider.Preflights() (IAM, permissions, …)?"),
-		m.theme.Muted.Render("Ignore = warn and continue — same as plural up --ignore-preflights."),
-		m.theme.Muted.Render("Credential login + region survey still run first (CLI GetProvider)."),
+		m.theme.Muted.Render("How should setup handle failed permission checks?"),
+		m.theme.Muted.Render("Ignore lets you continue with a warning."),
+		m.theme.Muted.Render("You still need valid credentials and a working Git setup."),
 		"",
 	)
 	intro = append(intro, m.ignoreLines(width)...)
-	help := "↑/↓ select · 1/r run · 2/i ignore · enter · esc mode"
+	help := "↑/↓ select · 1/r run · 2/i ignore · enter · esc back"
 	if width < 100 {
-		help = "↑/↓ · enter · esc mode"
+		help = "↑/↓ · enter · esc back"
 	}
 	return page.Panel(m.theme, "Preflight checks", intro, width, 14, true), help
 }
@@ -688,7 +679,7 @@ func (m Model) viewSelectFlow(width int) (string, string) {
 	intro := make([]string, 0, 3+len(m.flows))
 	intro = append(intro,
 		m.theme.Muted.Render("Sets up your repository and an initial management cluster."),
-		m.theme.Muted.Render("Self-hosted and dry-run run the provider survey; cloud paths pick a Console first."),
+		m.theme.Muted.Render("All modes start with Plural sign-in. Cloud also needs a Console."),
 		"",
 	)
 	intro = append(intro, m.flowLines(width)...)
@@ -706,7 +697,7 @@ func (m Model) formView(width int) (string, string) {
 	if m.credSummary != "" {
 		lines = append(lines, m.theme.Muted.Render("          "+truncate(m.credSummary, max(24, width-12))))
 	} else {
-		lines = append(lines, m.theme.Muted.Render("          Matches plural up / provider init prompts."))
+		lines = append(lines, m.theme.Muted.Render("          Enter your provider settings."))
 	}
 	if m.probeWarn != "" {
 		lines = append(lines, m.theme.Danger.Render("⚠ "+truncate(m.probeWarn, max(24, width-4))))

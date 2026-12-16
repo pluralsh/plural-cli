@@ -112,3 +112,16 @@ func TestLocalContextSourceReadsStateWithoutCredentials(t *testing.T) {
 		t.Fatalf("kube context = %q", snapshot.KubeContext)
 	}
 }
+
+func TestWelcomeShowsAppAccountSavedByUp(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repo := access.NewLocalRepository("", nil)
+	profile := access.Profile{ID: "up", Name: "default", Email: "demo@example.com", Endpoint: "app.example.com", ManagedByAccess: true}
+	if err := repo.Save(t.Context(), access.State{Profiles: []access.Profile{profile}, ActiveProfileID: profile.ID}); err != nil {
+		t.Fatal(err)
+	}
+	got := NewLocalSource("dev").readAppProfile()
+	if !got.Configured || got.Email != profile.Email || got.Endpoint != "https://app.example.com" {
+		t.Fatalf("wrong active account: %+v", got)
+	}
+}
