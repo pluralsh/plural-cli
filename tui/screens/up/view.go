@@ -17,7 +17,7 @@ func (m Model) View(width, height int) string {
 	}
 	contentWidth := page.ContentWidth(width)
 	body, help := m.bodyAndHelp(contentWidth, height)
-	return page.Render(m.theme, width, height, "Up", m.headerStatus(), body, help)
+	return page.RenderWithHome(m.theme, width, height, "Up", m.headerStatus(), body, help, m.CanGoHome())
 }
 
 func (m Model) headerStatus() string {
@@ -127,6 +127,9 @@ func (m Model) viewPlan(width, height int) (string, string) {
 		"Mode         " + m.flow.Title,
 		"Preflights   " + m.checksLabel(),
 	}
+	if !m.cloudBYOK() {
+		lines = append(lines, "Bootstrap    "+m.bootstrapRef())
+	}
 	if m.cloudInstance.Name != "" {
 		lines = append(lines, "Console      "+m.cloudInstance.Name)
 		if m.cloudInstance.URL != "" {
@@ -180,19 +183,25 @@ func (m Model) viewPlan(width, height int) (string, string) {
 	if !m.flow.DryRun {
 		lines = append(lines, "App domain   "+domain)
 	}
-	lines = append(lines,
-		"",
-		m.theme.Muted.Render("Equivalent CLI"),
-		"  "+m.cli(),
-	)
-	help := "enter generate files · esc back · ctrl+c quit"
+	// Reserve the command and next action even on a 24-row terminal.
+	visible := height - 7
+	command := m.cli(m.ignorePreflights)
+	if len(lines)+5 <= visible {
+		lines = append(lines, "", m.theme.Muted.Render("Equivalent CLI"), "  "+command, "")
+	} else {
+		if len(lines)+2 > visible {
+			lines = append(lines[:visible-3], m.theme.Muted.Render("…"))
+		}
+		lines = append(lines, m.theme.Muted.Render("CLI  ")+command)
+	}
+	help := "enter generate · b branch/tag · esc back"
 	if m.cloudBYOK() {
 		help = "enter prepare workspace · esc back · ctrl+c quit"
 	}
 	if m.err != nil {
-		lines = append(lines, "", m.theme.Danger.Render(m.err.Error()))
+		lines = append(lines, m.theme.Danger.Render(m.err.Error()))
 	} else {
-		lines = append(lines, "", m.theme.Muted.Render(m.planNextHint()))
+		lines = append(lines, m.theme.Muted.Render(m.planNextHint()))
 	}
 	panelH := min(height-5, max(18, len(lines)+2))
 	return page.Panel(m.theme, "Plan", lines, width, panelH, true), help
@@ -210,6 +219,8 @@ func (m Model) planNextHint() string {
 
 func (m Model) bodyAndHelp(width, height int) (string, string) {
 	switch m.mode {
+	case modeBootstrapRef:
+		return m.viewBootstrapRef(width)
 	case modeQuotaCheck, modeQuotaReview:
 		return m.viewQuotas(width, height)
 	case modeSignIn, modeWorkspace:
@@ -270,13 +281,12 @@ func (m Model) bodyAndHelp(width, height int) (string, string) {
 func (m Model) viewGenerating(width, height int) (string, string) {
 	panelH, logN := logPanelBudget(height, 4)
 	title, status := "Generating", "Generating workspace files…"
-	detail := "Downloading pluralsh/bootstrap and generating Terraform and Helm files."
-	switch {
-	case m.cloudBYOK():
+	detail := "Downloading pluralsh/bootstrap @ " + m.bootstrapRef()
+	if m.cloudBYOK() {
 		title, status = "Cloud BYOK", "Preparing the workspace…"
 		detail = "Finding the management cluster in your Console."
-	case m.flow.DryRun:
-		detail = "Generating files without deploying."
+	} else if m.flow.DryRun {
+		status = "Generating files without deploying."
 	}
 	lines := make([]string, 0, 4+logN)
 	lines = append(lines, m.spinner.View()+" "+m.theme.Muted.Render(status), "", m.theme.Muted.Render(detail), "")
@@ -333,15 +343,19 @@ func (m Model) viewGenerateDone(width, height int) (string, string) {
 	lines = append(lines, m.opLogLines(logN, width)...)
 	help := "↑/↓ scroll · e export · esc plan"
 	if m.runErr == nil && !m.flow.DryRun {
+		logKeys := "↑/↓ scroll · e export · "
+		if width < 90 {
+			logKeys = "↑/↓ · e · "
+		}
 		switch {
 		case m.cloudBYOK():
-			help = "↑/↓ scroll · e export · enter install operator · esc plan"
+			help = logKeys + "enter install operator · esc plan"
 		case !m.flow.Cloud:
-			help = "↑/↓ scroll · e export · enter review deployment · esc plan"
+			help = logKeys + "enter review deployment · esc plan"
 		case m.needsQuotas():
-			help = "↑/↓ scroll · e export · enter check quotas · esc plan"
+			help = logKeys + "enter check quotas · esc plan"
 		default:
-			help = "↑/↓ scroll · e export · enter deploy · esc plan"
+			help = logKeys + "enter deploy · esc plan"
 		}
 	}
 	return page.Panel(m.theme, title, lines, width, panelH, true), help
@@ -506,7 +520,7 @@ func (m Model) viewAffirmDeploy(width int) (string, string) {
 		lines = append(lines, m.operatorContext(width), "Console             "+m.cloudInstance.Name, "",
 			"A deployment operator is already installed. Replace it?", "")
 		lines = append(lines, options...)
-		return page.Panel(m.theme, "Replace deployment operator?", lines, width, 14, true), "↑/↓ select · y/n · enter choose · esc keep existing"
+		return page.Panel(m.theme, "Replace deployment operator?", lines, width, 14, true), "↑/↓ · y/n · enter · esc keep existing"
 	}
 	lines := make([]string, 0, 6+len(options))
 	lines = append(lines,
@@ -518,7 +532,7 @@ func (m Model) viewAffirmDeploy(width int) (string, string) {
 		"",
 	)
 	lines = append(lines, options...)
-	return page.Panel(m.theme, "Confirm deployment", lines, width, 14, true), "↑/↓ select · y/n · enter choose · esc generation logs"
+	return page.Panel(m.theme, "Confirm deployment", lines, width, 14, true), "↑/↓ · y/n · enter · esc generation logs"
 }
 
 func (m Model) viewIgnoreContinue(width int) (string, string) {
@@ -712,7 +726,7 @@ func (m Model) viewSelectProvider(width int) (string, string) {
 	intro = append(intro,
 		"Mode         "+m.flow.Title,
 		"Preflights   "+m.checksLabel(),
-		m.theme.Muted.Render("             "+m.cli()),
+		m.theme.Muted.Render("             "+m.cli(m.ignorePreflights)),
 		"",
 		m.theme.Muted.Render("Choose a cloud provider or use an existing Kubernetes cluster."),
 		m.theme.Muted.Render("Cloud providers require credentials before setup."),
@@ -734,7 +748,7 @@ func (m Model) viewIgnorePreflights(width int) (string, string) {
 	intro := make([]string, 0, 7+4)
 	intro = append(intro,
 		"Mode  "+m.flow.Title,
-		m.theme.Muted.Render("      "+m.flow.CLI(false)),
+		m.theme.Muted.Render("      "+m.cli(false)),
 		"",
 		m.theme.Muted.Render("Check permissions now and cloud quotas before deployment?"),
 		m.theme.Muted.Render("Ignore warns on permissions and skips quota checks."),
@@ -750,16 +764,17 @@ func (m Model) viewIgnorePreflights(width int) (string, string) {
 }
 
 func (m Model) viewSelectFlow(width int) (string, string) {
-	intro := make([]string, 0, 3+len(m.flows))
+	intro := make([]string, 0, 5+len(m.flows))
 	intro = append(intro,
 		m.theme.Muted.Render("Sets up your repository and an initial management cluster."),
 		m.theme.Muted.Render("All modes start with Plural sign-in. Cloud also needs a Console."),
 		"",
 	)
 	intro = append(intro, m.flowLines(width)...)
-	help := "↑/↓ select · 1–4 / letter · enter · esc welcome"
+	intro = append(intro, "", m.theme.Muted.Render("Bootstrap   pluralsh/bootstrap @ ")+m.theme.Title.Render(m.bootstrapRef()))
+	help := "↑/↓ select · 1–4 / letter · enter · b branch/tag · esc welcome"
 	if width < 100 {
-		help = "↑/↓ · enter · esc welcome"
+		help = "↑/↓ · enter · b branch/tag · esc welcome"
 	}
 	return page.Panel(m.theme, "Setup mode", intro, width, 14, true), help
 }

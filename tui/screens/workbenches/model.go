@@ -85,6 +85,8 @@ func New(ctx context.Context, loader workbenchesbridge.Loader, t theme.Theme) Mo
 	return Model{ctx: ctx, loader: loader, theme: t, filterInput: filter, prompt: prompt}
 }
 
+func (m Model) CanGoHome() bool { return m.mode != modeOperating }
+
 func (m Model) Init() tea.Cmd { return func() tea.Msg { return initMsg{} } }
 
 func (m Model) MouseEnabled() bool {

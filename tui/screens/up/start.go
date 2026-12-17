@@ -257,7 +257,7 @@ func (m Model) viewStartup(width int) (string, string) {
 				who = "Saved Plural profile"
 			}
 			lines = append(lines, "Account   "+who, "", "Use this account for setup?")
-			help = "enter continue · n sign in with another account · esc back"
+			help = "enter continue · n switch account · esc back"
 		} else {
 			lines = append(lines, "Sign in to Plural before setting up your workspace.", "",
 				"Press Enter to open your browser and approve sign-in.",

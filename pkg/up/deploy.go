@@ -166,7 +166,7 @@ func (c *Context) deployInfrastructure(commit func() error) error {
 // MaxQuotaPreflightRetries is shared by the CLI and the interactive wizard.
 const MaxQuotaPreflightRetries = 5
 
-func (c *Context) quotaSkipReason() string {
+func (c *Context) quotaSkipReason(ctx context.Context) string {
 	switch {
 	case c.ignorePreflights:
 		return "Quota checks were disabled for this deployment."
@@ -181,11 +181,14 @@ func (c *Context) quotaSkipReason() string {
 	if utils.Exists("./terraform/mgmt/terraform.tfstate") {
 		return "Management Terraform state already exists. Resuming the deployment."
 	}
+	if c.managementClusterInRemoteState(ctx) {
+		return "Management cluster found in Terraform state. Resuming deployment."
+	}
 	return ""
 }
 
 func (c *Context) runQuotaPreflights() error {
-	if reason := c.quotaSkipReason(); reason != "" {
+	if reason := c.quotaSkipReason(context.Background()); reason != "" {
 		if !c.ignorePreflights {
 			utils.Highlight("Skipping quota preflights: %s\n", reason)
 		}

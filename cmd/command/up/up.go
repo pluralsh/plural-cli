@@ -24,10 +24,7 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/utils/git"
 )
 
-const (
-	defaultBootstrapBranch = "main"
-	noneOption             = "None"
-)
+const noneOption = "None"
 
 type Plural struct {
 	client.Plural
@@ -68,7 +65,7 @@ func Command(clients client.Plural) cli.Command {
 			cli.StringFlag{
 				Name:  "git-ref",
 				Usage: "branch or tag name to use for cloning the bootstrap repository",
-				Value: defaultBootstrapBranch,
+				Value: up.DefaultBootstrapBranch,
 			},
 		},
 		Action: common.LatestVersion(p.handleUp),
@@ -147,8 +144,7 @@ func (p *Plural) handleUp(c *cli.Context) error {
 		return err
 	}
 
-	gitRef := lo.Ternary(len(c.String("git-ref")) > 0, c.String("git-ref"), defaultBootstrapBranch)
-	dir, err := ctx.Generate(gitRef)
+	dir, err := ctx.Generate(c.String("git-ref"))
 	defer func() { os.RemoveAll(dir) }()
 	if err != nil {
 		return err

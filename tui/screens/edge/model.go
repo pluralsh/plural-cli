@@ -150,6 +150,10 @@ func New(ctx context.Context, loader edgebridge.Loader, t theme.Theme) Model {
 
 func (m Model) Init() tea.Cmd { return nil }
 
+func (m Model) CanGoHome() bool { return !m.isRunning() }
+
+func (m Model) Reset() Model { return New(m.ctx, m.loader, m.theme) }
+
 func newInputs(t theme.Theme, fields []field) []textinput.Model {
 	styles := textinput.DefaultDarkStyles()
 	styles.Focused.Text, styles.Focused.Prompt, styles.Focused.Placeholder = t.Body, t.Title, t.Muted

@@ -6,6 +6,7 @@
   │                                                                                                                  │
   │ Mode         Self-hosted                                                                                         │
   │ Preflights   ignored (--ignore-preflights)                                                                       │
+  │ Bootstrap    main                                                                                                │
   │ Provider     AWS (aws)                                                                                           │
   │ Credentials  fake credentials ok · account 123456789012                                                          │
   │ Cluster name  demo                                                                                               │
@@ -17,7 +18,6 @@
   │   plural up --ignore-preflights                                                                                  │
   │                                                                                                                  │
   │ Press Enter to download bootstrap and generate files without deploying.                                          │
-  │                                                                                                                  │
   ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -27,4 +27,4 @@
 
 
 
-  enter generate files · esc back · ctrl+c quit
+  enter generate · b branch/tag · esc back · ctrl+g home · ctrl+c quit

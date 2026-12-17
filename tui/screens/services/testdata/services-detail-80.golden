@@ -21,4 +21,4 @@
   │   d  Delete      remove service  [destructive]                           │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
-  ↑/↓ · enter · k e c t m d · pgup/pgdn · r · esc
+  ↑/↓ · enter · k e c t m d · pgup/pgdn · r · esc · ctrl+g home · ctrl+c quit

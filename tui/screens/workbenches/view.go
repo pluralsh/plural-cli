@@ -21,7 +21,7 @@ func (m Model) View(width, height int) string {
 	if m.detail.ID != "" && (m.mode == modeDetail || (m.mode == modeResult && m.returnTo == modeDetail)) {
 		title += " · " + m.detail.WorkbenchName
 	}
-	return page.Render(m.theme, width, height, title, m.status(), body, help)
+	return page.RenderWithHome(m.theme, width, height, title, m.status(), body, help, m.CanGoHome())
 }
 
 func (m Model) status() string {

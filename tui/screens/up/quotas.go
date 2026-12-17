@@ -266,9 +266,17 @@ func (m Model) viewQuotas(width, height int) (string, string) {
 	lines = append(lines, "", m.theme.Muted.Render(fmt.Sprintf("%d of %d", q.cursor+1, len(rows)))+"   "+m.theme.Title.Render(rows[q.cursor].Name))
 	lines = append(lines, m.quotaDetail(rows[q.cursor], inner)...)
 	if validQuotaURL(rows[q.cursor].URL) {
-		help = "o open · l link · " + help
+		if width < 96 && q.canDeploy() {
+			help = "o/l · " + help
+		} else {
+			help = "o open · l link · " + help
+		}
 	}
-	help = "↑/↓ select · " + help
+	if width < 96 {
+		help = "↑/↓ · " + help
+	} else {
+		help = "↑/↓ select · " + help
+	}
 	return page.Panel(m.theme, heading, lines, width, visible+12, true), help
 }
 

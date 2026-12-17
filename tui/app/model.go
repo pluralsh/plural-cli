@@ -68,6 +68,7 @@ type Model struct {
 	height int
 
 	theme theme.Theme
+	home  key.Binding
 	quit  key.Binding
 
 	welcome       welcomescreen.Model
@@ -114,6 +115,7 @@ func New(ctx context.Context, t theme.Theme, dependencies Dependencies) Model {
 		down:          downscreen.New(ctx, t),
 		edge:          edgescreen.New(ctx, dependencies.Edge, t),
 		route:         navigation.Welcome,
+		home:          key.NewBinding(key.WithKeys("ctrl+g"), key.WithHelp("ctrl+g", "home")),
 		quit: key.NewBinding(
 			key.WithKeys("ctrl+c"),
 			key.WithHelp("ctrl+c", "quit"),
@@ -131,6 +133,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 	case tea.KeyPressMsg:
+		if key.Matches(msg, m.home) {
+			return m.goHome()
+		}
 		if key.Matches(msg, m.quit) {
 			if m.route == navigation.Access && m.access.HasCancellableOperation() {
 				var cmd tea.Cmd
@@ -146,6 +151,49 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m.updateActive(msg)
+}
+
+// Only the active screen receives asynchronous results. Keep operations that
+// cannot be cancelled on screen until their final messages have arrived.
+func (m Model) canGoHome() bool {
+	switch m.route {
+	case navigation.Up:
+		return m.up.CanGoHome()
+	case navigation.Down:
+		return m.down.CanGoHome()
+	case navigation.Edge:
+		return m.edge.CanGoHome()
+	case navigation.Services:
+		return m.services.CanGoHome()
+	case navigation.Stacks:
+		return m.stacks.CanGoHome()
+	case navigation.PullRequests:
+		return m.pullrequests.CanGoHome()
+	case navigation.Workbenches:
+		return m.workbenches.CanGoHome()
+	default:
+		return true
+	}
+}
+
+func (m Model) goHome() (tea.Model, tea.Cmd) {
+	if !m.canGoHome() {
+		return m, nil
+	}
+	switch m.route {
+	case navigation.Welcome:
+		m.welcome.CloseHelp()
+		return m, nil
+	case navigation.Up:
+		m.up = m.up.Reset()
+	case navigation.Edge:
+		m.edge = m.edge.Reset()
+	case navigation.Access:
+		m.access = m.access.Reset()
+	case navigation.AI:
+		m.ai = m.ai.CloseChat()
+	}
+	return m.navigateTo(navigation.Welcome)
 }
 
 func (m Model) navigateTo(route navigation.Route) (Model, tea.Cmd) {
@@ -182,11 +230,14 @@ func (m Model) navigateTo(route navigation.Route) (Model, tea.Cmd) {
 	case navigation.Workbenches:
 		return m, m.workbenches.Init()
 	case navigation.Up:
+		m.up, _ = m.up.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 		return m, m.up.Init()
 	case navigation.Down:
 		m.down = m.down.Reset()
+		m.down, _ = m.down.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 		return m, m.down.Init()
 	case navigation.Edge:
+		m.edge, _ = m.edge.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 		return m, m.edge.Init()
 	default:
 		return m, m.welcome.Init()

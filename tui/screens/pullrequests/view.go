@@ -27,7 +27,7 @@ func (m Model) View(width, height int) string {
 		}
 	}
 	body, help := m.bodyAndHelp(contentWidth)
-	return page.Render(m.theme, width, height, title, m.headerStatus(), body, help)
+	return page.RenderWithHome(m.theme, width, height, title, m.headerStatus(), body, help, m.CanGoHome())
 }
 
 func (m Model) headerStatus() string {

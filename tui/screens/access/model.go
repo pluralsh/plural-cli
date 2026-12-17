@@ -343,6 +343,16 @@ func (m Model) updateKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 // applying its global quit binding.
 func (m Model) HasCancellableOperation() bool { return m.cancel != nil }
 
+// Reset discards form credentials and invalidates outstanding login replies.
+func (m Model) Reset() Model {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	next := New(m.ctx, m.manager, m.theme)
+	next.loginRequest = m.loginRequest + 1
+	return next
+}
+
 // AccountPickerOpen reports whether the acting identity picker is active.
 func (m Model) AccountPickerOpen() bool { return m.mode == modeAccounts }
 

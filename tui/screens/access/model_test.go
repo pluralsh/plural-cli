@@ -340,6 +340,17 @@ func TestPreviousPanelMovesBackward(t *testing.T) {
 	}
 }
 
+func TestHomeCancelsDeviceLoginAndIgnoresLateAuthorization(t *testing.T) {
+	m := loadedModel(t, &fakeManager{})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	ctx, request := m.operationCtx, m.loginRequest
+	m = m.Reset()
+	m, cmd := m.Update(authorizedMsg{requestID: request})
+	if ctx.Err() == nil || cmd != nil || m.mode != modeProfiles || m.HasCancellableOperation() {
+		t.Fatal("returning home left device login active")
+	}
+}
+
 func TestDeviceLoginCanBeCancelledBeforeGlobalQuit(t *testing.T) {
 	model := loadedModel(t, &fakeManager{})
 	model, _ = model.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})

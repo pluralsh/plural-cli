@@ -10,7 +10,7 @@
   │   3  d   Dry-run         generate repo only (--dry-run) · no deploy                                              │
   │   4  x   Cloud · dry-run  generate only (--cloud --dry-run)                                                      │
   │                                                                                                                  │
-  │                                                                                                                  │
+  │ Bootstrap   pluralsh/bootstrap @ main                                                                            │
   │                                                                                                                  │
   │                                                                                                                  │
   │                                                                                                                  │
@@ -27,4 +27,4 @@
 
 
 
-  ↑/↓ select · 1–4 / letter · enter · esc welcome
+  ↑/↓ select · 1–4 / letter · enter · b branch/tag · esc welcome · ctrl+g home · ctrl+c quit
