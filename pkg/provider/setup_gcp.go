@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/pluralsh/plural-cli/pkg/api"
-	"github.com/pluralsh/plural-cli/pkg/manifest"
 	"github.com/pluralsh/plural-cli/pkg/provider/gcp"
 )
 
@@ -60,28 +58,11 @@ func (gcpSetup) Options(_ context.Context, fieldKey string, values map[string]st
 	}
 }
 
-// Preflights runs enabled-services + permissions checks like gcp.Provider.Preflights.
+// The wizard checks the project before asking for a Terraform state bucket.
 func (gcpSetup) Preflights(ctx context.Context, values map[string]string) error {
 	project := strings.TrimSpace(values["project"])
-	region := strings.TrimSpace(values["region"])
-	cluster := strings.TrimSpace(values["cluster"])
 	if project == "" {
 		return fmt.Errorf("GCP project is required for preflights")
 	}
-	prov, err := gcp.NewProvider(gcp.WithManifest(&manifest.ProjectManifest{
-		Cluster:  cluster,
-		Project:  project,
-		Provider: api.ProviderGCP,
-		Region:   region,
-		Context:  map[string]interface{}{"Location": region, "BucketLocation": "US"},
-	}))
-	if err != nil {
-		return err
-	}
-	for _, pre := range prov.Preflights() {
-		if err := pre.Validate(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return gcp.CheckProject(ctx, project)
 }
