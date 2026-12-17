@@ -26,6 +26,7 @@ type mode uint8
 
 const (
 	modeSelectFlow mode = iota
+	modeBootstrapRef
 	modeSignIn
 	modeWorkspace
 	modeIgnorePreflights
@@ -200,6 +201,9 @@ type Model struct {
 	prober upbridge.Prober
 	ctx    context.Context
 
+	checks       context.Context
+	cancelChecks context.CancelFunc
+
 	mode      mode
 	flows     []upbridge.Flow
 	providers []upbridge.Provider
@@ -208,6 +212,8 @@ type Model struct {
 	provider  upbridge.Provider
 
 	ignorePreflights bool
+	gitRef           string
+	refReturn        mode
 
 	credSummary         string
 	probeWarn           string // shown when continuing after ignored preflight failure
@@ -274,6 +280,10 @@ type Model struct {
 
 // New creates the Up wizard starting at setup-flow selection.
 func New(ctx context.Context, t theme.Theme, access appAccess) Model {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	checks, cancelChecks := context.WithCancel(ctx)
 	input := textinput.New()
 	input.Prompt = "› "
 	input.SetWidth(60)
@@ -288,6 +298,8 @@ func New(ctx context.Context, t theme.Theme, access appAccess) Model {
 		start:          startup{access: access, check: wkspace.CheckWorkspace, verify: verifyProfile},
 		prober:         upbridge.DefaultProber(),
 		ctx:            ctx,
+		checks:         checks,
+		cancelChecks:   cancelChecks,
 		mode:           modeSelectFlow,
 		flows:          upbridge.Flows(),
 		providers:      upbridge.CloudProviders(),
@@ -308,6 +320,25 @@ func New(ctx context.Context, t theme.Theme, access appAccess) Model {
 
 func (m Model) Init() tea.Cmd {
 	return nil
+}
+
+func (m Model) CanGoHome() bool {
+	switch m.mode {
+	case modeEnsuringInit, modeSCMSetup, modeRunning, modeDeploying, modeDeployCommit:
+		return false
+	}
+	return true
+}
+
+// Reset releases the wizard's temporary profile and in-flight checks.
+func (m Model) Reset() Model {
+	m.cancelChecks()
+	m.start.stop()
+	m.quota.clear()
+	if m.start.restore != nil {
+		m.start.restore()
+	}
+	return New(m.ctx, m.theme, m.start.access)
 }
 
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
@@ -404,6 +435,9 @@ func (m Model) updateInput(msg tea.Msg) (Model, tea.Cmd) {
 	if !ok {
 		return m.updateNonKey(msg)
 	}
+	if key.Keystroke() == "b" && (m.mode == modeSelectFlow || (m.mode == modeSelected && !m.cloudBYOK())) {
+		return m.editBootstrapRef()
+	}
 	action := actionForKeystroke(key.Keystroke())
 	return m.updateByMode(action, key)
 }
@@ -428,7 +462,7 @@ func (m Model) updateNonKey(msg tea.Msg) (Model, tea.Cmd) {
 			m.formInput, cmd = m.formInput.Update(msg)
 			return m, cmd
 		}
-	case modeBucketPrefix, modePluralSubdomain, modeDeployCommit:
+	case modeBootstrapRef, modeBucketPrefix, modePluralSubdomain, modeDeployCommit:
 		var cmd tea.Cmd
 		m.formInput, cmd = m.formInput.Update(msg)
 		return m, cmd
@@ -438,6 +472,8 @@ func (m Model) updateNonKey(msg tea.Msg) (Model, tea.Cmd) {
 
 func (m Model) updateByMode(action keyAction, key tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch m.mode {
+	case modeBootstrapRef:
+		return m.updateBootstrapRef(action, key)
 	case modeQuotaCheck, modeQuotaReview:
 		return m.updateQuotas(action, key)
 	case modeSignIn:
@@ -1133,6 +1169,10 @@ func (m Model) beginRun() (Model, tea.Cmd) {
 }
 
 func (m Model) runInput() upbridge.RunInput {
+	ref := m.bootstrapRef()
+	if m.cloudBYOK() {
+		ref = ""
+	}
 	return upbridge.RunInput{
 		Flush: upbridge.FlushInput{
 			ProviderID:   m.provider.ID,
@@ -1143,6 +1183,7 @@ func (m Model) runInput() upbridge.RunInput {
 			PluralDNS:    m.pluralDNS,
 		},
 		Generate: upbridge.GenerateInput{
+			GitRef:           ref,
 			Cloud:            m.flow.Cloud,
 			CloudCluster:     m.cloudInstance.Name,
 			IgnorePreflights: m.ignorePreflights || m.flow.DryRun,
@@ -1664,17 +1705,29 @@ func (m Model) beginProviderForm(p upbridge.Provider) (Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, m.probeCmd())
 }
 
+// A provider may finish after the user has left and reopened the wizard.
+// Cancel its work on reset and discard results even if it ignored cancellation.
+func (m Model) providerCheck(check func(context.Context) tea.Msg) tea.Cmd {
+	ctx := m.checks
+	return func() tea.Msg {
+		if ctx.Err() != nil {
+			return nil
+		}
+		msg := check(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		return msg
+	}
+}
+
 func (m Model) probeCmd() tea.Cmd {
 	prober := m.prober
 	providerID := m.provider.ID
-	ctx := m.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return func() tea.Msg {
+	return m.providerCheck(func(ctx context.Context) tea.Msg {
 		res, err := prober.Probe(ctx, providerID)
 		return probeMsg{result: res, err: err}
-	}
+	})
 }
 
 func (m Model) applyProbe(msg probeMsg) (Model, tea.Cmd) {
@@ -1736,13 +1789,9 @@ func (m Model) preflightCmd() tea.Cmd {
 	prober := m.prober
 	providerID := m.provider.ID
 	values := copyStringMap(m.formValues)
-	ctx := m.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return func() tea.Msg {
+	return m.providerCheck(func(ctx context.Context) tea.Msg {
 		return preflightMsg{err: prober.Preflights(ctx, providerID, values)}
-	}
+	})
 }
 
 func (m Model) applyPreflight(msg preflightMsg) (Model, tea.Cmd) {
@@ -1977,11 +2026,7 @@ func (m Model) loadDomainCmd() tea.Cmd {
 		region = strings.TrimSpace(m.formValues["location"])
 	}
 	resourceGroup := strings.TrimSpace(m.formValues["resourceGroup"])
-	ctx := m.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return func() tea.Msg {
+	return m.providerCheck(func(ctx context.Context) tea.Msg {
 		switch providerID {
 		case "aws":
 			if region == "" {
@@ -2008,7 +2053,7 @@ func (m Model) loadDomainCmd() tea.Cmd {
 		default:
 			return domainMsg{text: true}
 		}
-	}
+	})
 }
 
 func (m Model) applyDomain(msg domainMsg) (Model, tea.Cmd) {
@@ -2197,14 +2242,10 @@ func (m Model) refreshFieldOptions(fieldKey string) tea.Cmd {
 	prober := m.prober
 	providerID := m.provider.ID
 	values := copyStringMap(m.formValues)
-	ctx := m.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return func() tea.Msg {
+	return m.providerCheck(func(ctx context.Context) tea.Msg {
 		opts, err := prober.FieldOptions(ctx, providerID, fieldKey, values)
 		return optionsMsg{fieldKey: fieldKey, options: opts, err: err}
-	}
+	})
 }
 
 func (m *Model) validateField() bool {
@@ -2287,10 +2328,6 @@ func (m Model) currentIsSelect() bool {
 		return false
 	}
 	return len(m.currentOptions()) > 0
-}
-
-func (m Model) cli() string {
-	return m.flow.CLI(m.ignorePreflights)
 }
 
 func keyText(key tea.KeyPressMsg) string {

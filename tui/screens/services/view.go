@@ -42,7 +42,7 @@ func (m Model) View(width, height int) string {
 	case modeDetail:
 		title = "Services · " + m.detail.Name
 	}
-	return page.Render(m.theme, width, height, title, status, body, help)
+	return page.RenderWithHome(m.theme, width, height, title, status, body, help, m.CanGoHome())
 }
 
 func (m Model) headerStatus() string {

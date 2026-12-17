@@ -882,6 +882,52 @@ func TestDeployErrorShowsComplete(t *testing.T) {
 	}
 }
 
+func TestHomeAvailabilityDuringUp(t *testing.T) {
+	m := testModel(t)
+	for _, step := range []mode{modeRunning, modeEnsuringInit, modeSCMSetup, modeDeploying, modeDeployCommit} {
+		m.mode = step
+		if m.CanGoHome() || !strings.Contains(m.View(80, 24), "ctrl+g locked") {
+			t.Errorf("home must stay locked during step %d", step)
+		}
+	}
+	for _, step := range []mode{modeDone, modeAffirmDeploy, modeComplete} {
+		m.mode = step
+		if !m.CanGoHome() || !strings.Contains(m.View(80, 24), "ctrl+g home") {
+			t.Errorf("home must be available at step %d", step)
+		}
+	}
+}
+
+func TestHomeReleasesUpChecksAndProfile(t *testing.T) {
+	m := testModel(t)
+	restored := false
+	m.start.restore = func() { restored = true }
+	login := m.start.begin(t.Context(), "test login")
+	quota, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.quota.pending, m.quota.cancel = quota, cancel
+	m.mode = modeQuotaCheck
+	m = m.Reset()
+	if !restored || login.Err() == nil || quota.Err() == nil || m.mode != modeSelectFlow {
+		t.Fatal("reset did not release all pending checks and the temporary profile")
+	}
+}
+
+func TestHomeDiscardsLateProviderResults(t *testing.T) {
+	m := testModel(t)
+	probe := m.probeCmd()
+	check := m.providerCheck(func(ctx context.Context) tea.Msg {
+		m = m.Reset()
+		if ctx.Err() == nil || m.checks.Err() != nil {
+			t.Fatal("only the previous wizard's checks should be cancelled")
+		}
+		return optionsMsg{fieldKey: "region"}
+	})
+	if check() != nil || probe() != nil {
+		t.Fatal("provider check from the previous wizard returned a message")
+	}
+}
+
 func TestFullOperationErrorIsScrollable(t *testing.T) {
 	for _, stage := range []mode{modeDone, modeComplete} {
 		for _, size := range [][2]int{{80, 24}, {131, 35}} {

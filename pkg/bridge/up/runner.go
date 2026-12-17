@@ -24,8 +24,6 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/utils/git"
 )
 
-const defaultBootstrapBranch = "main"
-
 // FlushInput carries wizard survey values for writing workspace.yaml.
 type FlushInput struct {
 	ProviderID   string
@@ -536,11 +534,7 @@ func GenerateWorkspace(ctx context.Context, in GenerateInput) error {
 		return err
 	}
 
-	gitRef := in.GitRef
-	if gitRef == "" {
-		gitRef = defaultBootstrapBranch
-	}
-	dir, err := upCtx.Generate(gitRef)
+	dir, err := upCtx.Generate(in.GitRef)
 	if dir != "" {
 		defer func() { _ = os.RemoveAll(dir) }()
 	}

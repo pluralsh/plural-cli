@@ -139,6 +139,8 @@ func New(ctx context.Context, loader stacksbridge.Loader, t theme.Theme) Model {
 	return Model{ctx: ctx, loader: loader, theme: t, loading: loader != nil, filterInput: input, formInput: form, mode: modeList}
 }
 
+func (m Model) CanGoHome() bool { return m.mode != modeOperating }
+
 func (m Model) Init() tea.Cmd {
 	return func() tea.Msg { return initMsg{} }
 }

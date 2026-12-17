@@ -151,3 +151,5 @@ func (m Model) openGroup(g group) (Model, tea.Cmd) {
 }
 
 func (m Model) Snapshot() welcomebridge.Snapshot { return m.snapshot }
+
+func (m *Model) CloseHelp() { m.helpOpen = false }

@@ -133,6 +133,8 @@ func New(ctx context.Context, t theme.Theme) Model {
 
 func (m Model) Init() tea.Cmd { return nil }
 
+func (m Model) CanGoHome() bool { return m.mode != modeDestroying }
+
 // Reset returns a fresh wizard so a later visit does not show the previous run.
 func (m Model) Reset() Model {
 	next := New(m.ctx, m.theme)

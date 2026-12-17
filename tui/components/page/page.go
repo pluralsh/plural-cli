@@ -37,6 +37,11 @@ func ContentWidth(width int) int { return max(1, width-2*SideMargin) }
 
 // Render composes routed-screen content and anchors help to the final row.
 func Render(t theme.Theme, width, height int, title, status, body, help string) string {
+	return RenderWithHome(t, width, height, title, status, body, help, true)
+}
+
+// RenderWithHome also shows when leaving would hide an active operation.
+func RenderWithHome(t theme.Theme, width, height int, title, status, body, help string, canGoHome bool) string {
 	width, height = Size(width, height)
 	if width < MinimumWidth || height < MinimumHeight {
 		return Unsupported(t, width, height)
@@ -45,9 +50,39 @@ func Render(t theme.Theme, width, height int, title, status, body, help string) 
 	header := renderHeader(t, contentWidth, title, status)
 	occupied := lipgloss.Height(header) + 1 + lipgloss.Height(body)
 	separation := max(2, height-occupied)
-	help = t.Muted.Render(ansi.Truncate(help, contentWidth, "…"))
+	help = t.Muted.Render(keyHelp(help, contentWidth, canGoHome))
 	content := header + "\n\n" + body + strings.Repeat("\n", separation) + help
 	return indent(content, SideMargin)
+}
+
+// Keep navigation visible even when the screen-specific hints need shortening.
+func keyHelp(help string, width int, canGoHome bool) string {
+	const sep = " · "
+	home, quit := "ctrl+g home", "ctrl+c quit"
+	if !canGoHome {
+		home = "ctrl+g locked"
+	}
+	var back string
+	hints := strings.Split(help, sep)
+	local := hints[:0]
+	for _, hint := range hints {
+		switch {
+		case hint == "":
+			continue
+		case strings.Contains(hint, "ctrl+c"):
+			quit = hint
+		case strings.HasPrefix(hint, "esc") || strings.Contains(hint, "/esc"):
+			back = hint + sep
+		default:
+			local = append(local, hint)
+		}
+	}
+	nav := back + home + sep + quit
+	room := width - lipgloss.Width(nav+sep)
+	if len(local) == 0 || room <= 1 {
+		return nav
+	}
+	return ansi.Truncate(strings.Join(local, sep), room, "…") + sep + nav
 }
 
 // Panel renders a fixed-height semantic surface. Content is truncated rather

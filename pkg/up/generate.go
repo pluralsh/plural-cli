@@ -10,6 +10,9 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/utils/git"
 )
 
+// DefaultBootstrapBranch is used by both plural up and the interactive wizard.
+const DefaultBootstrapBranch = "main"
+
 const consoleValuesTemplateURL = "https://raw.githubusercontent.com/pluralsh/console/refs/heads/master/templates/values.yaml.liquid"
 
 type templatePair struct {
@@ -32,6 +35,9 @@ func (c *Context) Generate(gitRef string) (dir string, err error) {
 		return
 	}
 
+	if gitRef == "" {
+		gitRef = DefaultBootstrapBranch
+	}
 	if err = git.PathClone("https://github.com/pluralsh/bootstrap.git", gitRef, dir); err != nil {
 		return
 	}

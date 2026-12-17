@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/pluralsh/plural-cli/pkg/api"
 	"github.com/pluralsh/plural-cli/pkg/manifest"
 	"github.com/pluralsh/plural-cli/pkg/provider"
 	"github.com/pluralsh/plural-cli/pkg/provider/preflights"
@@ -107,6 +110,77 @@ func TestQuotaReadFailuresDoNotAllowDeploy(t *testing.T) {
 	review, err := c.CheckQuotas(t.Context())
 	if err != nil || review.Deploy(nil, "", "") == nil || p.buckets != 0 {
 		t.Fatal("unverified required quota allowed deployment")
+	}
+}
+
+type resumeQuotaProvider struct {
+	quotaProvider
+	name string
+}
+
+func (p *resumeQuotaProvider) Name() string { return p.name }
+
+func TestQuotaResumeWithRemoteState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for terraform")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("TF_DATA_DIR", "")
+	t.Setenv("PLURAL_UP_AFFIRM_QUOTAS_FIXED", "false")
+	const stub = `#!/bin/sh
+test "$1 $2 $3" = "state list $ADDRESS" && test "$#" = 3 && test "$TF_INPUT" = 0 || exit 2
+test "$PWD" = "$ROOT/terraform/mgmt" || exit 3
+printf '%s\n' "$STATE"
+exit "$STATUS"
+`
+	t.Setenv("ROOT", dir)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "terraform"), []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if err := os.MkdirAll("terraform/mgmt/.terraform", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("terraform/mgmt/.terraform/terraform.tfstate", []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		aks = "module.mgmt.module.aks.azurerm_kubernetes_cluster.main"
+		eks = "module.mgmt.module.eks.aws_eks_cluster.this"
+		gke = "module.mgmt.module.gke.google_container_cluster.primary"
+	)
+	for _, tt := range []struct {
+		name, provider, address, state, status string
+		resume                                 bool
+	}{
+		{"AKS", api.ProviderAzure, aks, aks, "0", true},
+		{"EKS with count", api.ProviderAWS, eks, eks + "[0]", "0", true},
+		{"GKE", api.ProviderGCP, gke, gke, "0", true},
+		{"empty after destroy", api.ProviderAzure, aks, "", "0", false},
+		{"only network", api.ProviderAzure, aks, "module.mgmt.azurerm_virtual_network.network", "0", false},
+		{"wrong cluster", api.ProviderAzure, aks, aks + "_other", "0", false},
+		{"unreadable backend", api.ProviderAzure, aks, aks, "1", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ADDRESS", tt.address)
+			t.Setenv("STATE", tt.state)
+			t.Setenv("STATUS", tt.status)
+			p := &resumeQuotaProvider{name: tt.provider}
+			p.rows = []preflights.Quota{{Name: "CPU", Needed: 16, Used: 8, Limit: 20, Issue: "short by 4"}}
+			c := &Context{Provider: p, Manifest: &manifest.ProjectManifest{}}
+			review, err := c.CheckQuotas(t.Context())
+			if err != nil || (review.Skipped != "") != tt.resume || (review.approved != nil) != tt.resume {
+				t.Fatalf("TUI quota review = %+v, error = %v", review, err)
+			}
+			if err := c.runQuotaPreflights(); (err == nil) != tt.resume {
+				t.Fatalf("CLI quota check = %v", err)
+			}
+			if (p.checks == 0) != tt.resume || p.buckets != 0 || c.Manifest.Checkpoint != "" {
+				t.Fatalf("checks=%d buckets=%d checkpoint=%q", p.checks, p.buckets, c.Manifest.Checkpoint)
+			}
+		})
 	}
 }
 

@@ -181,13 +181,13 @@ func (m Model) updateChat(key tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m, navigation.Navigate(navigation.Access)
 		}
 		if action == keyActionBack {
-			return m.closeChat(), nil
+			return m.CloseChat(), nil
 		}
 		return m, nil
 	}
 	switch action {
 	case keyActionBack:
-		return m.closeChat(), nil
+		return m.CloseChat(), nil
 	case keyActionConfirm:
 		return m.send()
 	case keyActionNewChat:
@@ -227,13 +227,12 @@ func (m Model) openChat() (Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) closeChat() Model {
+// CloseChat returns to the AI hub without losing conversation history.
+func (m Model) CloseChat() Model {
 	m.mode = modeHub
 	m.input.Blur()
-	m.thinking = false
-	if m.cancel != nil {
-		m.cancel()
-		m.cancel = nil
+	if m.thinking {
+		return m.stopThinking()
 	}
 	return m
 }

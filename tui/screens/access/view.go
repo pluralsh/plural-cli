@@ -26,15 +26,18 @@ func (m Model) View(width, height int) string {
 		help = "esc cancel · ctrl+c cancel"
 	case modeConsoleForm:
 		body = page.Panel(m.theme, "Add Console connection", m.consoleFormLines(contentWidth-4), contentWidth, 9, true)
-		help = "enter next/save · esc cancel · token is stored securely"
+		help = "enter next/save · esc cancel"
 	case modeAccounts:
 		body, help = m.accountPickerView(contentWidth, height)
 	default:
 		body = m.profileOverview(contentWidth)
-		if contentWidth < 100 {
-			help = "tab panel · ↑/↓ select · enter use · n App · c Console · i act as · esc back"
-		} else {
-			help = "tab panel · ↑/↓ select · enter activate · n App login · c Console · i act as · x stop · r refresh · esc back"
+		switch {
+		case m.HasCancellableOperation():
+			help = "esc cancel · ctrl+c cancel"
+		case contentWidth < 112:
+			help = "tab · ↑/↓ · enter · n/c add · i act · esc back"
+		default:
+			help = "tab panel · ↑/↓ · enter use · n App · c Console · i act as · x stop · r · esc back"
 		}
 	}
 	return page.Render(m.theme, width, height, "Identity & connections", status, body, help)
@@ -158,12 +161,15 @@ func (m Model) accountPickerView(width, height int) (string, string) {
 	lines = append(lines, "", m.theme.Muted.Render("The selected identity applies only to this session."))
 	title := fmt.Sprintf("%s · %d of %d", heading, m.accountCursor+1, len(accounts))
 	help := "↑/↓ or wheel · PgUp/PgDn · Home/End · enter use · esc cancel"
+	if width < 90 {
+		help = "↑/↓ · PgUp/PgDn · Home/End · enter · esc cancel"
+	}
 	return page.Panel(m.theme, title, lines, width, max(10, len(lines)+2), true), help
 }
 
 func (m Model) consoleFormLines(innerWidth int) []string {
 	labels := []string{"Name", "URL", "Token"}
-	lines := make([]string, 0, 2+len(m.form))
+	lines := make([]string, 0, 4+len(m.form))
 	lines = append(lines, m.theme.Muted.Render("Console is optional; press esc to finish setup without it."), "")
 	for i, input := range m.form {
 		marker := "  "
@@ -175,7 +181,7 @@ func (m Model) consoleFormLines(innerWidth int) []string {
 		input.SetCursor(input.Position())
 		lines = append(lines, prefix+input.View())
 	}
-	return lines
+	return append(lines, "", m.theme.Muted.Render("Your token is stored securely."))
 }
 
 func (m Model) deviceLoginLines() []string {

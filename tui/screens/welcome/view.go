@@ -55,9 +55,9 @@ func (m Model) renderGroups(width int) string {
 		body = []string{
 			m.theme.Body.Render("1–8 / letter opens an area"),
 			m.theme.Muted.Render("↑/↓ move · enter confirm · esc close help"),
-			m.theme.Muted.Render("ctrl+c quit"),
+			m.theme.Muted.Render("ctrl+g home · ctrl+c quit"),
 			"",
-			m.theme.Muted.Render("More docs will land in a later phase."),
+			m.theme.Muted.Render("Ctrl+G is locked during deployment and teardown."),
 		}
 	} else {
 		for i, g := range m.groups {

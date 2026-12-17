@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 
 	welcomebridge "github.com/pluralsh/plural-cli/pkg/bridge/welcome"
 	"github.com/pluralsh/plural-cli/tui/navigation"
@@ -48,6 +50,84 @@ func TestModelHandlesResizeAndQuit(t *testing.T) {
 	}
 	if msg := cmd(); msg == nil {
 		t.Fatal("quit command returned nil")
+	}
+}
+
+func TestHomeShortcutOnEveryRoute(t *testing.T) {
+	routes := []navigation.Route{
+		navigation.Up, navigation.Down, navigation.Edge, navigation.Access, navigation.Diagnostics,
+		navigation.Deployments, navigation.Services, navigation.Clusters, navigation.Repositories,
+		navigation.Pipelines, navigation.Notifications, navigation.Providers, navigation.Stacks,
+		navigation.PullRequests, navigation.AI, navigation.Agents, navigation.Workbenches,
+	}
+	for _, route := range routes {
+		t.Run(string(route), func(t *testing.T) {
+			m := New(t.Context(), theme.New(colorprofile.ASCII), Dependencies{})
+			m.width, m.height = 80, 24
+			routed, _ := m.Update(navigation.NavigateMsg{Route: route})
+			view := ansi.Strip(routed.View().Content)
+			lines := strings.Split(view, "\n")
+			footer := lines[len(lines)-1]
+			if len(lines) > m.height || lipgloss.Width(footer) > m.width || !strings.Contains(footer, "ctrl+g home · ctrl+c quit") {
+				t.Fatalf("unexpected footer on row %d: %s", len(lines), footer)
+			}
+			home, _ := routed.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+			if home.(Model).route != navigation.Welcome || !strings.Contains(home.View().Content, "Choose an area") {
+				t.Fatalf("Ctrl+G did not return home from %s", route)
+			}
+		})
+	}
+}
+
+func TestHomeClosesHelpWithoutOpeningDiagnostics(t *testing.T) {
+	m := New(t.Context(), theme.New(colorprofile.ASCII), Dependencies{})
+	help, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	if !strings.Contains(help.View().Content, "ctrl+g home") {
+		t.Fatal("missing shortcut in Help")
+	}
+	home, cmd := help.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+	if cmd != nil || !strings.Contains(home.View().Content, "Choose an area") {
+		t.Fatal("Ctrl+G should close Help without navigating elsewhere")
+	}
+	_, cmd = home.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	if cmd == nil || cmd().(navigation.NavigateMsg).Route != navigation.Diagnostics {
+		t.Fatal("plain g should still open Diagnostics")
+	}
+}
+
+func TestHomeResetsUpAndKeepsEscapeLocal(t *testing.T) {
+	m := New(t.Context(), theme.New(colorprofile.ASCII), Dependencies{})
+	up, _ := m.Update(navigation.NavigateMsg{Route: navigation.Up})
+	signIn, _ := up.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(signIn.View().Content, "Plural sign-in") {
+		t.Fatal("expected the sign-in step")
+	}
+	back, _ := signIn.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if back.(Model).route != navigation.Up || !strings.Contains(back.View().Content, "Setup mode") {
+		t.Fatal("Escape should return one step within Up")
+	}
+	home, _ := signIn.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+	if home.(Model).route != navigation.Welcome {
+		t.Fatal("Ctrl+G should leave Up from sign-in")
+	}
+	reopened, _ := home.Update(navigation.NavigateMsg{Route: navigation.Up})
+	if !strings.Contains(reopened.View().Content, "Setup mode") {
+		t.Fatal("Up reopened at a stale step")
+	}
+}
+
+func TestHomeCannotAbandonDestroy(t *testing.T) {
+	t.Setenv("PLURAL_DOWN_AFFIRM_DESTROY", "")
+	m := New(t.Context(), theme.New(colorprofile.ASCII), Dependencies{})
+	down, _ := m.Update(navigation.NavigateMsg{Route: navigation.Down})
+	confirm, _ := down.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	// Deliberately do not run the destroy command returned by Update.
+	running, _ := confirm.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	next, cmd := running.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+	got := next.(Model)
+	if cmd != nil || got.route != navigation.Down || got.down.ModeName() != "destroying" ||
+		!strings.Contains(got.View().Content, "ctrl+g locked") {
+		t.Fatal("Ctrl+G must keep the active destroy and its logs on screen")
 	}
 }
 

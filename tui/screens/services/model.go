@@ -178,6 +178,8 @@ func New(ctx context.Context, loader servicesbridge.Loader, t theme.Theme) Model
 	}
 }
 
+func (m Model) CanGoHome() bool { return m.mode != modeOperating }
+
 func (m Model) Init() tea.Cmd {
 	return func() tea.Msg { return initMsg{} }
 }

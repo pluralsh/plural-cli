@@ -17,7 +17,7 @@ func (m Model) View(width, height int) string {
 		return page.Unsupported(m.theme, width, height)
 	}
 	body, help := m.bodyAndHelp(page.ContentWidth(width), height)
-	return page.Render(m.theme, width, height, m.title(), m.status(), body, help)
+	return page.RenderWithHome(m.theme, width, height, m.title(), m.status(), body, help, m.CanGoHome())
 }
 
 func (m Model) title() string {

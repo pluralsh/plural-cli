@@ -143,6 +143,8 @@ func New(ctx context.Context, loader pullrequestsbridge.Loader, t theme.Theme) M
 	return Model{ctx: ctx, loader: loader, theme: t, loading: loader != nil, filterInput: input, formInput: form, mode: modeList}
 }
 
+func (m Model) CanGoHome() bool { return m.mode != modeOperating }
+
 func (m Model) Init() tea.Cmd {
 	return func() tea.Msg { return initMsg{} }
 }
