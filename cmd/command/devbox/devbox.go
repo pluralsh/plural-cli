@@ -106,6 +106,7 @@ func (p *Plural) commands() []cli.Command {
 				"its services). The project and its global services are the service catalog's and stay for the project's other devices. " +
 				"With --purge it also stops and removes the CLI's k3s cluster and its data. Re-run it to finish what Console hadn't removed yet.",
 			Flags: append([]cli.Flag{
+				cli.BoolFlag{Name: "forget", Usage: "after down, remove the CLI-installed operator and local configuration while keeping the existing cluster"},
 				cli.BoolFlag{Name: "purge", Usage: "also stop and delete the k3s cluster the CLI created, with all devbox data"},
 				cli.BoolFlag{Name: "print-root-steps", Usage: "print the commands that need root instead of running them"},
 				cli.BoolFlag{Name: "yes", Usage: "don't ask for confirmation"},

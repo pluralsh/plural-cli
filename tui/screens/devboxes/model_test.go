@@ -1,6 +1,8 @@
 package devboxes
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -105,7 +107,11 @@ func TestDeviceModes(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{"down", "down --purge", "defaults set --clear", "start", "stop"} {
-		m := selectCommand(t, deviceModel(t, configured()), cmd)
+		m := deviceModel(t, configured())
+		if strings.HasPrefix(cmd, "defaults ") {
+			m = selectCommand(t, m, "defaults")
+		}
+		m = selectCommand(t, m, cmd)
 		if m.mode != review || press(m, tea.KeyEnter).Busy() {
 			t.Fatal(cmd)
 		}
@@ -138,5 +144,62 @@ func TestLayoutsAndScroll(t *testing.T) {
 	}
 	if !strings.Contains(m.View(80, 24), "last") || strings.Contains(press(m, tea.KeyUp).View(80, 24), "last") {
 		t.Fatal("scroll stuck at bottom")
+	}
+}
+
+func TestAfterDownKeepsContextAndRestoresIdentityFields(t *testing.T) {
+	m := deviceModel(t, nil)
+	st := &state.State{Mode: state.ModeExisting, AgentInstalled: true, Kubeconfig: filepath.Join(t.TempDir(), "pinned")}
+	if err := os.WriteFile(st.Kubeconfig, []byte("apiVersion: v1\nkind: Config\ncurrent-context: kind-plural-devbox\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	m.reload()
+	if m.current().title != "Up — Set up Devbox" || strings.Contains(m.View(80, 24), "Remove setup") {
+		t.Fatal(m.View(80, 24))
+	}
+	forget := selectCommand(t, m, "down --forget")
+	if forget.mode != review || !strings.Contains(forget.View(80, 24), "Keep the cluster") || press(forget, tea.KeyEsc).mode != menu {
+		t.Fatal(forget.View(80, 24))
+	}
+	m = press(m, tea.KeyEnter)
+	if !strings.Contains(m.View(80, 24), "kind-plural-devbox") || m.current().fields[0] != "project" {
+		t.Fatal(m.View(80, 24))
+	}
+	m.input.SetValue("lukasz-devbox")
+	m = press(m, tea.KeyEnter)
+	m.input.SetValue("lukasz")
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	if m.mode != review || !slices.Equal(m.current().args(m.values), []string{"devbox", "up", "--project=lukasz-devbox", "--name=lukasz"}) {
+		t.Fatal(m.View(80, 24))
+	}
+}
+
+func TestSetupLifecycle(t *testing.T) {
+	st := configured()
+	st.Mode = state.ModeExisting
+	st.SetupPending = true
+	m := deviceModel(t, st)
+	if m.current().title != "Up — Resume setup" || !strings.Contains(m.View(80, 24), "Down — Remove partial setup") {
+		t.Fatal(m.View(80, 24))
+	}
+	st.SetupPending = false
+	m = deviceModel(t, st)
+	if m.current().title != "Up — Reconfigure Devbox" || !strings.Contains(m.View(80, 24), "Down — Remove setup") {
+		t.Fatal(m.View(80, 24))
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	m = selectCommand(t, m, "defaults")
+	if !m.defaults || len(m.actions) != 3 || press(m, tea.KeyEsc).current().command != "defaults" {
+		t.Fatal(m.View(80, 24))
+	}
+	st.PendingRunners = []string{"default"}
+	m = deviceModel(t, st)
+	if !strings.Contains(m.View(80, 24), "Down — Finish removal") || strings.Contains(m.View(80, 24), "devbox up") {
+		t.Fatal(m.View(80, 24))
 	}
 }

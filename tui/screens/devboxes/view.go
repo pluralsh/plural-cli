@@ -86,6 +86,9 @@ func (m Model) menuView() (string, []string, string) {
 			m.theme.Muted.Render("Use local k3s on Linux or bring an existing Kubernetes cluster."), ""}
 	} else {
 		lines = []string{m.theme.Title.Render("Device") + "  " + m.device.ConsoleURL}
+		if m.pinnedContext != "" {
+			lines = append(lines, m.theme.Muted.Render("Context  "+m.pinnedContext))
+		}
 		if len(m.device.Runners) > 0 {
 			var names []string
 			for _, r := range m.device.Runners {
@@ -96,7 +99,7 @@ func (m Model) menuView() (string, []string, string) {
 		lines = append(lines, "")
 	}
 	for i, a := range m.actions {
-		label := fmt.Sprintf("%-22s  ", a.title)
+		label := fmt.Sprintf("%-28s  ", a.title)
 		line := "  " + label + m.theme.Muted.Render("devbox "+a.command)
 		if i == m.cursor {
 			line = m.theme.Title.Render("› "+label) + "devbox " + a.command
@@ -104,12 +107,19 @@ func (m Model) menuView() (string, []string, string) {
 		lines = append(lines, line)
 	}
 	lines = append(lines, "", m.theme.Muted.Render(m.current().description))
-	return "Device & runners", lines, "↑/↓ select · enter open · r refresh · esc back"
+	title := "Device & runners"
+	if m.defaults {
+		title = "Project defaults"
+	}
+	return title, lines, "↑/↓ select · enter open · r refresh · esc back"
 }
 
 func (m Model) formView(w int) (string, []string, string) {
 	a := m.current()
 	lines := []string{a.description, ""}
+	if a.command == "up" && m.pinnedContext != "" {
+		lines = append(lines, fmt.Sprintf("%-22s  %s", "context (saved)", m.pinnedContext))
+	}
 	if a.command == "runner remove" {
 		var names []string
 		for _, r := range m.device.Runners {
@@ -151,7 +161,11 @@ func (m Model) reviewView(w, rows int) (string, []string, string) {
 	for i, arg := range args {
 		args[i] = shellescape.Quote(arg)
 	}
-	lines := []string{desc, "", m.theme.Title.Render("Command")}
+	lines := []string{desc, ""}
+	if m.pinnedContext != "" {
+		lines = append(lines, "Saved context  "+m.pinnedContext, "")
+	}
+	lines = append(lines, m.theme.Title.Render("Command"))
 	lines = append(lines, strings.Split(ansi.Hardwrap("plural "+strings.Join(args, " "), w, true), "\n")...)
 	if len(lines) > rows-4 {
 		lines = append(lines[:rows-5], m.theme.Muted.Render("…"))
