@@ -115,6 +115,8 @@ type Runner struct {
 	// DiskBudget is the node disk this runner's devboxes may fill (its WorkerPool's diskSize). Other runners on the
 	// device are sized around it.
 	DiskBudget string `json:"diskBudget,omitempty"`
+	// DiskBudgetConfirmedOnWSL marks a budget explicitly supplied or confirmed on a WSL device.
+	DiskBudgetConfirmedOnWSL bool `json:"diskBudgetConfirmedOnWsl,omitempty"`
 }
 
 // Path is ~/.plural/devbox.yml.

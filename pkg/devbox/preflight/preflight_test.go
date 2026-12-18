@@ -67,6 +67,62 @@ func TestRunHealthyCluster(t *testing.T) {
 	assert.Equal(t, Warn, find(r, "host probe").Severity)
 }
 
+func TestDiskCheckUsesTargetKernel(t *testing.T) {
+	for _, tc := range []struct {
+		kernel string
+		wsl    bool
+	}{
+		{"6.18.58.1-microsoft-standard-WSL2", true},
+		{"4.4.0-19041-Microsoft", true},
+		{"6.12.0-custom-wsl2", true},
+		{"6.12.0-awslinux", false},
+		{"6.8.0-generic", false},
+	} {
+		t.Run(tc.kernel, func(t *testing.T) {
+			n := node("device", "amd64", "16Gi", true)
+			n.Status.NodeInfo.KernelVersion = tc.kernel
+			r, err := Run(t.Context(), cluster(t, "v1.37.2", n), Options{SkipProbe: true})
+			require.NoError(t, err)
+			require.Equal(t, tc.wsl, r.Node.WSL)
+			r.Node.DiskFree = resource.MustParse("941Gi")
+			checkDisk(r, r.Node)
+			disk := find(r, "disk")
+			if tc.wsl {
+				assert.Empty(t, disk, "ample virtual disk space does not report Windows capacity")
+			} else {
+				assert.Equal(t, Pass, disk.Severity)
+			}
+		})
+	}
+}
+
+func TestSkipWSLProbe(t *testing.T) {
+	n := node("device", "amd64", "16Gi", true)
+	n.Status.NodeInfo.KernelVersion = "6.18.58.1-microsoft-standard-WSL2"
+	client := cluster(t, "v1.37.2", n)
+	report, err := Run(t.Context(), client, Options{SkipWSLProbe: true})
+	require.NoError(t, err)
+	require.True(t, report.Node.WSL)
+	require.False(t, report.Node.Probed)
+	for _, action := range client.Actions() {
+		assert.False(t, action.Matches("create", "pods"), "the probe cannot supply a WSL budget")
+	}
+}
+
+func TestWSLVirtualDiskThresholds(t *testing.T) {
+	r := &Report{}
+	checkDisk(r, &Node{WSL: true, DiskFree: resource.MustParse("10Gi")})
+	assert.Equal(t, Fail, find(r, "disk").Severity)
+
+	r = &Report{}
+	checkDisk(r, &Node{WSL: true, DiskFree: resource.MustParse("40Gi")})
+	disk := find(r, "disk")
+	assert.Equal(t, Warn, disk.Severity)
+	assert.Contains(t, disk.Message, "40Gi")
+	assert.Contains(t, disk.Message, "Snapshots")
+	assert.Contains(t, disk.Fix, "Windows drive")
+}
+
 func TestRunOldCluster(t *testing.T) {
 	client := cluster(t, "v1.32.3+k3s1", node("box", "amd64", "16Gi", true))
 	r, err := Run(context.Background(), client, Options{SkipProbe: true})

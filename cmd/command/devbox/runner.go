@@ -70,10 +70,11 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 		return err
 	}
 
-	// The node, and its free disk when up could probe the host (its sandbox support is recorded). After
-	// up --skip-checks the probe is skipped here too, and --disk-budget is needed. With --disk-budget it isn't needed.
+	// Reuse the sandbox checks from up. Probe here only for automatic disk sizing on non-WSL nodes.
 	probe := st.KVMProbed && c.String("disk-budget") == ""
-	report, err := preflight.Run(ctx, kube, preflight.Options{SkipProbe: !probe, Sandbox: preflight.SandboxGVisor})
+	report, err := preflight.Run(ctx, kube, preflight.Options{
+		SkipProbe: !probe, SkipWSLProbe: true, Sandbox: preflight.SandboxGVisor,
+	})
 	if err != nil {
 		return err
 	}
@@ -81,7 +82,7 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 		printReport(report)
 		return errors.New("the device's node isn't ready")
 	}
-	if probe && !report.Node.Probed {
+	if probe && !report.Node.WSL && !report.Node.Probed {
 		// Say why before sizing asks for --disk-budget.
 		printReport(report)
 	}
@@ -102,7 +103,10 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	record, err := b.EnsureRunner(st.Cluster, *runner, st.Charts.RunnerVersion)
+	if err := confirmWSLDiskBudget(c, st, report.Node, runner); err != nil {
+		return err
+	}
+	record, err := b.EnsureRunner(st.Cluster, *runner, st.Charts.RunnerVersion, report.Node.WSL)
 	if err != nil {
 		return err
 	}

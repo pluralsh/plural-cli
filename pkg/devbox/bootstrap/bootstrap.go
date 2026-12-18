@@ -336,7 +336,7 @@ func (b *Bootstrapper) DetachRunner(cluster *state.Cluster) (bool, error) {
 
 // EnsureRunner creates the runner's service on the device cluster, or keeps an existing one as is (later edits
 // happen in Console).
-func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version string) (*state.Runner, error) {
+func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version string, wsl bool) (*state.Runner, error) {
 	name := naming.RunnerService(r.Name)
 	existing, err := b.Console.GetClusterService(nil, &name, &cluster.Handle)
 	if err != nil && !consoleerrors.NotFound(err) {
@@ -354,6 +354,9 @@ func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version st
 	}
 	if err == nil && existing != nil {
 		// Only a run that stopped before saving the state gets here; the service keeps the values it was created with.
+		if wsl {
+			return nil, fmt.Errorf("runner %s already exists in Console with an unverified WSL disk budget. Check or manage its disk limit in Console", r.Name)
+		}
 		b.logf("Runner %s already exists; recording this run's sizes for it", r.Name)
 		record.ServiceID = existing.ID
 		return record, nil
@@ -380,6 +383,7 @@ func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version st
 	}
 	b.logf("Created runner %s (%s, %s at once)", r.Name, r.Sandbox, Devboxes(r.Plan.MaxInstances))
 	record.ServiceID = created.ID
+	record.DiskBudgetConfirmedOnWSL = wsl
 	return record, nil
 }
 

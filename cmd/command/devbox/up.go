@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -103,7 +104,10 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := registerDevice(ctx, b, st, dev, handle, runner); err != nil {
+	if err := confirmWSLDiskBudget(c, st, report.Node, runner); err != nil {
+		return err
+	}
+	if err := registerDevice(ctx, b, st, dev, handle, runner, report.Node.WSL); err != nil {
 		return err
 	}
 
@@ -163,18 +167,19 @@ func planDefaultRunner(c *cli.Context, b *bootstrap.Bootstrapper, st *state.Stat
 }
 
 // recordDefaultRunner records the catalog's default runner with its plan.
-func recordDefaultRunner(st *state.State, r *bootstrap.Runner) {
+func recordDefaultRunner(st *state.State, r *bootstrap.Runner, wsl bool) {
 	st.SetRunner(state.Runner{
-		Name:           r.Name,
-		Catalog:        true,
-		SandboxClass:   r.Sandbox,
-		InstanceCPU:    r.Plan.InstanceCPU.String(),
-		InstanceMemory: r.Plan.InstanceMemory.String(),
-		InstanceDisk:   r.Plan.InstanceDisk.String(),
-		WorkerCPU:      r.Plan.WorkerCPU.String(),
-		WorkerMemory:   r.Plan.WorkerMemory.String(),
-		MaxInstances:   r.Plan.MaxInstances,
-		DiskBudget:     bootstrap.DeviceRunnerOf(*r).DiskSize,
+		Name:                     r.Name,
+		Catalog:                  true,
+		SandboxClass:             r.Sandbox,
+		InstanceCPU:              r.Plan.InstanceCPU.String(),
+		InstanceMemory:           r.Plan.InstanceMemory.String(),
+		InstanceDisk:             r.Plan.InstanceDisk.String(),
+		WorkerCPU:                r.Plan.WorkerCPU.String(),
+		WorkerMemory:             r.Plan.WorkerMemory.String(),
+		MaxInstances:             r.Plan.MaxInstances,
+		DiskBudget:               bootstrap.DeviceRunnerOf(*r).DiskSize,
+		DiskBudgetConfirmedOnWSL: wsl,
 	})
 }
 
@@ -236,7 +241,7 @@ func deviceName(c *cli.Context, st *state.State, uid string) (string, error) {
 // registerDevice ensures the cluster's registration, carrying the default runner's sizes, and the agent, saving the
 // state after each step. The default runner is recorded as soon as the registration is, since Console may deploy it
 // from then on, so a down after an interrupted up still removes it.
-func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.State, dev *device, handle string, runner *bootstrap.Runner) error {
+func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.State, dev *device, handle string, runner *bootstrap.Runner, wsl bool) error {
 	// A new registration replaces the cluster's deployment operator, and with it the registration that operator
 	// serves: refuse a cluster another Console registration already manages. A setup with a registration on record
 	// installed the operator itself.
@@ -257,7 +262,7 @@ func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.St
 		return err
 	}
 	st.Cluster = cluster
-	recordDefaultRunner(st, runner)
+	recordDefaultRunner(st, runner, wsl)
 	if err := st.Save(); err != nil {
 		return err
 	}
@@ -377,8 +382,14 @@ func sizeRunner(c *cli.Context, st *state.State, node *preflight.Node, sandbox, 
 	if r := st.Runner(name); r != nil {
 		own = *r
 	}
-	in := capacity.Input{NodeCPU: node.CPU, NodeMemory: node.Memory, MicroVM: sandbox == preflight.SandboxMicroVM, MaxInstances: int32(c.Int("max-instances"))}
-	if !c.IsSet("max-instances") && own.MaxInstances > 0 {
+	requested := c.Int("max-instances")
+	if requested < 0 || requested > math.MaxInt32 {
+		return nil, fmt.Errorf("--max-instances must be between 0 and %d, got %d", math.MaxInt32, requested)
+	}
+	in := capacity.Input{NodeCPU: node.CPU, NodeMemory: node.Memory, MicroVM: sandbox == preflight.SandboxMicroVM, MaxInstances: int32(requested)}
+	proposeBudget := needsWSLDiskBudget(c, node, &own)
+	// A count inferred alongside an old, unconfirmed WSL budget may be inflated too.
+	if !c.IsSet("max-instances") && own.MaxInstances > 0 && (!proposeBudget || own.DiskBudgetConfirmedOnWSL) {
 		in.MaxInstances = own.MaxInstances
 	}
 	for _, r := range st.Runners {
@@ -419,11 +430,15 @@ func sizeRunner(c *cli.Context, st *state.State, node *preflight.Node, sandbox, 
 			*size.target = &q
 		}
 	}
-	budget, err := diskBudget(c.String("disk-budget"), st, node, name)
-	if err != nil {
-		return nil, err
+	if proposeBudget {
+		in.ProposeDiskBudget = true
+	} else {
+		budget, err := diskBudget(c.String("disk-budget"), st, node, name)
+		if err != nil {
+			return nil, err
+		}
+		in.DiskBudget = budget
 	}
-	in.DiskBudget = budget
 	plan, err := capacity.Size(in)
 	if err != nil {
 		return nil, err
@@ -431,9 +446,35 @@ func sizeRunner(c *cli.Context, st *state.State, node *preflight.Node, sandbox, 
 	return &bootstrap.Runner{Name: name, Sandbox: sandbox, Plan: *plan}, nil
 }
 
-// diskBudget is the node disk runner name may fill: --disk-budget, else the budget it was set up with, else the
-// free space the host probe found less the budgets of the device's other runners. Their devboxes' current use is
-// already out of the free space, so this errs on the small side. Without a probe there's nothing to go by.
+// needsWSLDiskBudget recognizes legacy state and sizing changes that need a new proposal.
+func needsWSLDiskBudget(c *cli.Context, node *preflight.Node, own *state.Runner) bool {
+	return node != nil && node.WSL && c.String("disk-budget") == "" &&
+		(own == nil || !own.DiskBudgetConfirmedOnWSL || own.DiskBudget == "" ||
+			c.IsSet("disk") || c.IsSet("memory") || c.IsSet("max-instances"))
+}
+
+func confirmWSLDiskBudget(c *cli.Context, st *state.State, node *preflight.Node, r *bootstrap.Runner) error {
+	if !needsWSLDiskBudget(c, node, st.Runner(r.Name)) {
+		return nil
+	}
+	budget := r.Plan.DiskSize.String()
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return fmt.Errorf("on WSL, pass --disk-budget for non-interactive use. The proposed budget for %s is %s. Check that it fits on the Windows drive alongside other runners", r.Name, budget)
+	}
+	message := fmt.Sprintf("On WSL, runner %s can use up to %s for %s (%s per devbox for its home, plus snapshots and other overhead). The disk probe only sees the virtual disk. Does this budget fit on the Windows drive alongside other runners?",
+		r.Name, budget, bootstrap.Devboxes(r.Plan.MaxInstances), r.Plan.InstanceDisk.String())
+	var confirmed bool
+	if err := survey.AskOne(&survey.Confirm{Message: message}, &confirmed); err != nil {
+		return err
+	}
+	if !confirmed {
+		return errors.New("WSL disk budget declined. Rerun with a suitable --disk-budget or adjust the instance sizes")
+	}
+	return nil
+}
+
+// diskBudget uses the flag, the runner's recorded budget, or the probe's free space less other runners' budgets.
+// WSL callers with no approved budget use a proposal instead.
 func diskBudget(flag string, st *state.State, node *preflight.Node, name string) (*resource.Quantity, error) {
 	if flag != "" {
 		q, err := resource.ParseQuantity(flag)
@@ -445,12 +486,16 @@ func diskBudget(flag string, st *state.State, node *preflight.Node, name string)
 		}
 		return &q, nil
 	}
-	if own := st.Runner(name); own != nil && own.DiskBudget != "" {
+	wsl := node != nil && node.WSL
+	if own := st.Runner(name); own != nil && own.DiskBudget != "" && (!wsl || own.DiskBudgetConfirmedOnWSL) {
 		q, err := resource.ParseQuantity(own.DiskBudget)
 		if err != nil {
 			return nil, fmt.Errorf("runner %s's disk budget in the state file: %w", name, err)
 		}
 		return &q, nil
+	}
+	if wsl {
+		return nil, errors.New("the WSL disk budget must be explicit or confirmed")
 	}
 	if node == nil || !node.Probed {
 		return nil, errors.New("set --disk-budget: without the host probe the CLI can't see how much disk the node has for devboxes")

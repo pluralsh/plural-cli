@@ -315,11 +315,29 @@ func TestEnsureRunner(t *testing.T) {
 			*a.Helm.Chart == "devbox-runner" && *a.Helm.Version == "0.1.0"
 	})).Return(&consoleclient.ServiceDeploymentExtended{ID: "s1"}, nil)
 
-	r, err := b.EnsureRunner(cluster, runner(), "0.1.0")
+	r, err := b.EnsureRunner(cluster, runner(), "0.1.0", true)
 	require.NoError(t, err)
 	assert.Equal(t, "s1", r.ServiceID)
 	assert.Equal(t, "microvm", r.SandboxClass)
 	assert.Equal(t, int32(2), r.MaxInstances)
+	assert.True(t, r.DiskBudgetConfirmedOnWSL)
+}
+
+func TestEnsureRunnerDoesNotRecordUnverifiedWSLBudget(t *testing.T) {
+	b, client, _ := newBootstrapper(t)
+	cluster := &state.Cluster{ID: "c1", Handle: "devbox-orin-abc123"}
+	name := "devbox-runner-default"
+	client.On("GetClusterService", (*string)(nil), &name, &cluster.Handle).
+		Return(&consoleclient.ServiceDeploymentExtended{ID: "s1"}, nil)
+
+	record, err := b.EnsureRunner(cluster, runner(), "0.1.0", true)
+	require.ErrorContains(t, err, "unverified WSL disk budget")
+	assert.Nil(t, record)
+
+	record, err = b.EnsureRunner(cluster, runner(), "0.1.0", false)
+	require.NoError(t, err)
+	assert.Equal(t, "s1", record.ServiceID)
+	assert.False(t, record.DiskBudgetConfirmedOnWSL)
 }
 
 func TestChartsURLOverride(t *testing.T) {
@@ -332,7 +350,7 @@ func TestChartsURLOverride(t *testing.T) {
 		return *a.Helm.URL == "https://charts.example.com"
 	})).Return(&consoleclient.ServiceDeploymentExtended{ID: "s1"}, nil)
 
-	_, err := b.EnsureRunner(cluster, runner(), "0.1.0")
+	_, err := b.EnsureRunner(cluster, runner(), "0.1.0", false)
 	require.NoError(t, err)
 }
 
