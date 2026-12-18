@@ -282,5 +282,5 @@ func (c *Context) deployBYOK(commit func() error) error {
 		return err
 	}
 
-	return c.pruneBYOK()
+	return c.pruneManagement(true)
 }
