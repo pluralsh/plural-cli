@@ -55,16 +55,31 @@ func actions(st *state.State) []action {
 	var list []action
 	if st == nil || st.Mode == "" {
 		list = append(list,
-			action{"Set up local k3s", "Use an installed k3s binary on this Linux machine.", "up", append([]string{"project", "name"}, setup...)},
-			action{"Use existing cluster", "Enter a kubeconfig path or context to register this device.", "up --existing-cluster", append([]string{"kubeconfig", "context", "project", "name"}, setup...)},
+			action{"Up — Set up local k3s", "Use an installed k3s binary on this Linux machine.", "up", append([]string{"project", "name"}, setup...)},
+			action{"Up — Use existing cluster", "Enter a kubeconfig path or context to register this device.", "up --existing-cluster", append([]string{"kubeconfig", "context", "project", "name"}, setup...)},
 			status)
 	} else {
-		list = append(list, status, action{"Resume setup", "Continue setup or resize the default runner on this device.", "up", setup})
+		switch {
+		case removing(st):
+			list = append(list, status)
+		case st.Unregistered():
+			list = append(list, action{"Up — Set up Devbox", "Register this cluster with a project and choose a device name.", "up", slices.Concat([]string{"project", "name"}, setup)}, status)
+		case configuredDevice(st):
+			list = append(list, action{"Up — Reconfigure Devbox", "Update the default runner on this device.", "up", setup}, status)
+		default:
+			if st.Cluster == nil {
+				setup = append([]string{"name"}, setup...)
+			}
+			if st.Project == nil {
+				setup = append([]string{"project"}, setup...)
+			}
+			list = append(list, action{"Up — Resume setup", "Continue the interrupted setup on this cluster.", "up", setup}, status)
+		}
 		if st.Mode == state.ModeK3s {
 			list = append(list, action{"Start cluster", "Start the local k3s service.", "start", nil},
 				action{"Stop cluster", "Suspend active devboxes in Console first. Data stays on disk.", "stop", nil})
 		}
-		if st.Project != nil && st.Cluster != nil {
+		if configuredDevice(st) {
 			shared := []string{"agent", "image", "scm-connection"}
 			fields := append([]string{runnerName}, sizes...)
 			fields = append(fields, shared...)
@@ -75,19 +90,44 @@ func actions(st *state.State) []action {
 					break
 				}
 			}
-			list = append(list, action{"View defaults", "Read the project settings used by new runners.", "defaults get", nil},
-				action{"Edit defaults", "Changes affect new runners across all devices in the project.", "defaults set", slices.Concat(shared, []string{"cpu", "memory", "disk"})},
-				action{"Clear defaults", "Clear shared defaults for new runners across the entire project.", "defaults set --clear", nil})
+			list = append(list, action{"Manage defaults", "View, edit or clear shared project settings.", "defaults", nil})
 		}
 	}
 	list = append(list, stage)
 	if st != nil {
-		list = append(list, action{"Remove setup", "Remove this device from Console and delete its devboxes.", "down", nil})
+		switch {
+		case st.Unregistered():
+			if st.Mode == state.ModeExisting {
+				list = append(list, action{"Forget local configuration", "Remove local settings and the CLI-installed operator. Keep the cluster.", "down --forget", nil})
+			}
+		case removing(st):
+			list = append(list, action{"Down — Finish removal", "Continue removing the device and its services from Console.", "down", nil})
+		case configuredDevice(st):
+			list = append(list, action{"Down — Remove setup", "Remove this device and its devboxes from Console. Keep the cluster.", "down", nil})
+		default:
+			list = append(list, action{"Down — Remove partial setup", "Remove the incomplete registration and its devboxes.", "down", nil})
+		}
 		if st.Mode == state.ModeK3s {
-			list = append(list, action{"Purge local data", "Remove the Console setup, k3s cluster and all local devbox data.", "down --purge", nil})
+			list = append(list, action{"Purge local k3s", "Delete the CLI-managed k3s cluster, registration and all devbox data.", "down --purge", nil})
 		}
 	}
 	return list
+}
+
+func removing(st *state.State) bool {
+	return len(st.PendingRunners) > 0 || (st.Cluster != nil && st.Substrate == nil && len(st.Runners) == 0)
+}
+
+func configuredDevice(st *state.State) bool {
+	return !removing(st) && st.Project != nil && st.Cluster != nil && !st.SetupPending && slices.ContainsFunc(st.Runners, func(r state.Runner) bool { return r.Catalog })
+}
+
+func defaultActions() []action {
+	return []action{
+		{"View defaults", "Read the project settings used by new runners.", "defaults get", nil},
+		{"Edit defaults", "Changes affect new runners across all devices in the project.", "defaults set", []string{"agent", "image", "scm-connection", "cpu", "memory", "disk"}},
+		{"Clear defaults", "Clear shared defaults for new runners across the entire project.", "defaults set --clear", nil},
+	}
 }
 
 var validRunner = regexp.MustCompile("^[a-z0-9]([-a-z0-9]{0,40}[a-z0-9])?$")

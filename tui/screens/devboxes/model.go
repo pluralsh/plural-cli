@@ -14,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
 	"github.com/pluralsh/plural-cli/tui/components/page"
@@ -35,6 +36,8 @@ type Model struct {
 	ctx                   context.Context
 	theme                 theme.Theme
 	device                *state.State
+	pinnedContext         string
+	defaults              bool
 	actions               []action
 	mode                  mode
 	cursor, field, offset int
@@ -65,7 +68,20 @@ func (m *Model) Init(width, height int) {
 
 func (m *Model) reload() {
 	m.device, m.err = state.Load()
+	m.pinnedContext = ""
+	if m.device != nil && m.device.Mode == state.ModeExisting && m.device.Kubeconfig != "" {
+		if cfg, err := clientcmd.LoadFromFile(m.device.Kubeconfig); err == nil {
+			m.pinnedContext = cfg.CurrentContext
+		} else {
+			m.pinnedContext = "Unavailable · check saved kubeconfig"
+		}
+	}
 	m.actions = actions(m.device)
+	if m.defaults && m.device != nil && configuredDevice(m.device) {
+		m.actions = defaultActions()
+	} else {
+		m.defaults = false
+	}
 	m.cursor = min(m.cursor, len(m.actions)-1)
 }
 
@@ -84,6 +100,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	if done, ok := msg.(finished); ok && m.Busy() {
+		if strings.HasPrefix(m.current().command, "down") {
+			m.cursor = 0
+		}
 		m.reload()
 		m.err = errors.Join(done.err, m.err)
 		m.output = strings.TrimSpace(ansi.Strip(done.output))
@@ -159,6 +178,16 @@ func (m *Model) scroll(delta int) {
 func (m Model) selectAction(k string) (Model, tea.Cmd) {
 	switch k {
 	case "esc":
+		if m.defaults {
+			m.defaults = false
+			m.reload()
+			for i, a := range m.actions {
+				if a.command == "defaults" {
+					m.cursor = i
+				}
+			}
+			return m, nil
+		}
 		return m, navigation.Navigate(navigation.Welcome)
 	case "r":
 		m.reload()
@@ -172,6 +201,10 @@ func (m Model) selectAction(k string) (Model, tea.Cmd) {
 		}
 		m.values = map[string]string{}
 		a := m.current()
+		if a.command == "defaults" {
+			m.defaults, m.cursor, m.actions = true, 0, defaultActions()
+			return m, nil
+		}
 		if a.command == "status" || a.command == "defaults get" {
 			return m.run()
 		}
@@ -294,6 +327,9 @@ func (m Model) summary() string {
 	}
 	st := m.device
 	parts := []string{string(st.Mode)}
+	if st.Unregistered() {
+		return strings.Join(append(parts, "Not registered"), " · ")
+	}
 	if st.Project != nil {
 		parts = append(parts, st.Project.Name)
 	}
