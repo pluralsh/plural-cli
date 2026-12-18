@@ -13,13 +13,33 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/manifest"
 )
 
-func TestPruneCompletedCheckpoint(t *testing.T) {
+func TestPruneCompletedRerun(t *testing.T) {
 	t.Chdir(t.TempDir())
+	// A completed run needs neither Terraform nor another Git push.
 	t.Setenv("PATH", t.TempDir())
-	require.NoError(t, os.WriteFile("context.yaml", nil, 0600))
+	for _, path := range []string{
+		"terraform/mgmt/console.tf",
+		"terraform/mgmt/config_secrets.tf",
+		"terraform/mgmt/mgmt.tf",
+		"terraform/apps/provider.tf",
+		"terraform/apps/cd.tf",
+		"temp/helm/runtime.yaml",
+		"context.yaml",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+		require.NoError(t, os.WriteFile(path, nil, 0600))
+	}
+
 	c := Context{Manifest: &manifest.ProjectManifest{Checkpoint: "prune:mgmt"}}
 	require.NoError(t, c.Prune())
-	require.FileExists(t, "context.yaml")
+	require.NoFileExists(t, "terraform/mgmt/console.tf")
+	require.NoFileExists(t, "terraform/mgmt/config_secrets.tf")
+	require.NoDirExists(t, "terraform/apps")
+	require.NoDirExists(t, "temp")
+	require.NoFileExists(t, "context.yaml")
+	require.NoError(t, c.Prune())
+	require.FileExists(t, "terraform/mgmt/mgmt.tf")
+	require.Equal(t, "prune:mgmt", c.Manifest.Checkpoint)
 }
 
 func TestPruneTargets(t *testing.T) {

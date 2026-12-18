@@ -22,7 +22,14 @@ func (c *Context) Prune() error {
 }
 
 func (c *Context) pruneManagement(byok bool) error {
-	return c.runCheckpoint(c.Manifest.Checkpoint, "prune:mgmt", func() error {
+	const checkpoint = "prune:mgmt"
+	// Generate recreates the bootstrap files even when deployment is complete.
+	// Clean them up locally without touching state or pushing another commit.
+	if c.Manifest.Checkpoint == checkpoint {
+		return removeBootstrapFiles()
+	}
+
+	return c.runCheckpoint(c.Manifest.Checkpoint, checkpoint, func() error {
 		utils.Highlight("\nCleaning up unneeded resources...\n\n")
 		repoRoot, err := git.Root()
 		if err != nil {
@@ -33,14 +40,24 @@ func (c *Context) pruneManagement(byok bool) error {
 			return err
 		}
 
-		_ = os.Remove("./terraform/mgmt/console.tf")
-		_ = os.Remove("./terraform/mgmt/config_secrets.tf")
-		_ = os.RemoveAll("./temp")
-		_ = os.RemoveAll("./terraform/apps")
-		_ = os.Remove("./context.yaml")
+		if err := removeBootstrapFiles(); err != nil {
+			return err
+		}
 
 		return git.Sync(repoRoot, "Post-setup resource cleanup", true)
 	})
+}
+
+func removeBootstrapFiles() error {
+	for _, path := range []string{"terraform/mgmt/console.tf", "terraform/mgmt/config_secrets.tf", "context.yaml"} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := os.RemoveAll("temp"); err != nil {
+		return err
+	}
+	return os.RemoveAll("terraform/apps")
 }
 
 func (c *Context) pruneCloud() error {
