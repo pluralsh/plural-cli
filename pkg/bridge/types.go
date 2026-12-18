@@ -31,8 +31,8 @@ const (
 	OperationCurrentIdentity Operation = "Me"
 	// OperationImpersonateServiceAccount exchanges a base credential for an acting identity.
 	OperationImpersonateServiceAccount Operation = "ImpersonateServiceAccount"
-	// OperationGrabAccessToken exchanges an authenticated session for a durable access token.
-	OperationGrabAccessToken Operation = "GrabAccessToken"
+	// OperationCreateAccessToken exchanges an authenticated session for a durable access token.
+	OperationCreateAccessToken Operation = "CreateAccessToken"
 )
 
 // ErrorCode is a stable category that presentation layers can map to recovery
@@ -73,7 +73,7 @@ type AuthClient interface {
 	PollLoginToken(ctx context.Context, deviceToken string) (string, error)
 	CurrentIdentity(ctx context.Context) (string, error)
 	ImpersonateServiceAccount(ctx context.Context, email string) (credential, effectiveEmail string, err error)
-	GrabAccessToken(ctx context.Context) (string, error)
+	CreateAccessToken(ctx context.Context) (string, error)
 }
 
 // AuthClientFactory creates an authentication client for an endpoint and an

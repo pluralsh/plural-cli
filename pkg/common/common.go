@@ -36,21 +36,21 @@ func HandleLogin(c *cli.Context) error {
 	if loggedIn {
 		return nil
 	}
-	defer func() {
-		loggedIn = true
-	}()
+	err := login(c)
+	loggedIn = err == nil
+	return err
+}
 
-	conf := &config.Config{}
-	conf.Token = ""
-	conf.Endpoint = c.String("endpoint")
+func login(c *cli.Context) error {
+	conf := &config.Config{Endpoint: c.String("endpoint")}
 	auth := newAuthService()
 	ctx := context.Background()
-	persist := c.Command.Name == "login"
+	serviceAccount := c.String("service-account")
 
 	if config.Exists() {
 		conf := config.Read()
 		if Affirm(fmt.Sprintf("It looks like your current Plural user is %s, use this profile?", conf.Email), "PLURAL_LOGIN_AFFIRM_CURRENT_USER") {
-			return establishLogin(ctx, auth, &conf, c.String("service-account"), persist)
+			return establishLogin(ctx, auth, &conf, serviceAccount, serviceAccount != "" && c.Command.Name == "login")
 		}
 	}
 
@@ -71,7 +71,7 @@ func HandleLogin(c *cli.Context) error {
 
 	conf.Token = jwt
 	conf.ReportErrors = Affirm("Would you be willing to report any errors to Plural to help with debugging?", "PLURAL_LOGIN_AFFIRM_REPORT_ERRORS")
-	return establishLogin(ctx, auth, conf, c.String("service-account"), persist)
+	return establishLogin(ctx, auth, conf, serviceAccount, serviceAccount == "" || c.Command.Name == "login")
 }
 
 func establishLogin(ctx context.Context, auth *bridge.AuthService, conf *config.Config, serviceAccount string, persist bool) error {
@@ -79,13 +79,9 @@ func establishLogin(ctx context.Context, auth *bridge.AuthService, conf *config.
 	session, err := auth.EstablishSession(ctx, conf.Endpoint, conf.Token, serviceAccount, persist, func(event bridge.AuthEvent) {
 		switch event.Kind {
 		case bridge.AuthEventIdentified:
-			conf.Email = event.Email
 			fmt.Printf("\nLogged in as %s!\n", event.Email)
 		case bridge.AuthEventImpersonated:
-			conf.Email = event.Email
-			conf.Token = event.Credential
 			fmt.Printf("Assumed service account %s\n", serviceAccount)
-			_ = profiles.Activate(ctx, conf)
 		}
 	})
 	if err != nil {
@@ -94,10 +90,12 @@ func establishLogin(ctx context.Context, auth *bridge.AuthService, conf *config.
 
 	conf.Email = session.EffectiveEmail
 	conf.Token = session.Credential
-	if session.Impersonated && !persist {
-		return profiles.Activate(ctx, conf)
+	if persist {
+		if err := profiles.Persist(ctx, conf); err != nil {
+			return err
+		}
 	}
-	return profiles.Persist(ctx, conf)
+	return profiles.Activate(ctx, conf)
 }
 
 func authError(err error) error {
@@ -106,6 +104,7 @@ func authError(err error) error {
 	}
 	return err
 }
+
 func Preflights(c *cli.Context) error {
 	_, err := RunPreflights(c)
 	return err

@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/pluralsh/console/go/polly/algorithms"
 	"github.com/pluralsh/gqlclient"
@@ -43,7 +44,7 @@ func (client *client) Me() (*Me, error) {
 		return nil, err
 	}
 	if resp == nil || resp.Me == nil {
-		return nil, fmt.Errorf("no signed-in Plural account")
+		return nil, fmt.Errorf("me returned no authenticated user")
 	}
 	return &Me{
 		Id:                 resp.Me.ID,
@@ -121,20 +122,10 @@ func (client *client) CreateAccessToken() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return *resp.CreateToken.Token, err
-}
-
-func (client *client) GrabAccessToken() (string, error) {
-	resp, err := client.pluralClient.ListTokens(client.ctx)
-	if err != nil {
-		return "", err
+	if resp == nil || resp.CreateToken == nil || resp.CreateToken.Token == nil || strings.TrimSpace(*resp.CreateToken.Token) == "" {
+		return "", fmt.Errorf("createToken returned no access token")
 	}
-
-	if len(resp.Tokens.Edges) > 0 {
-		return *resp.Tokens.Edges[0].Node.Token, nil
-	}
-
-	return client.CreateAccessToken()
+	return *resp.CreateToken.Token, nil
 }
 
 func (client *client) ListKeys(emails []string) ([]*PublicKey, error) {

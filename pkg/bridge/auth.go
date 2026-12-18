@@ -68,15 +68,18 @@ func (s *AuthService) EstablishSession(
 		if notify != nil {
 			notify(AuthEvent{Kind: AuthEventImpersonated, Email: effectiveEmail, Credential: impersonatedCredential})
 		}
-		client = s.clients.New(ctx, endpoint, impersonatedCredential)
-		if !persist {
-			return result, nil
-		}
 	}
-
-	accessToken, err := client.GrabAccessToken(ctx)
+	// A saved profile already has a usable token. Only exchange fresh
+	// credentials when the caller needs a durable login.
+	if !persist {
+		return result, nil
+	}
+	if result.Impersonated {
+		client = s.clients.New(ctx, endpoint, result.Credential)
+	}
+	accessToken, err := client.CreateAccessToken(ctx)
 	if err != nil {
-		return AuthSession{}, s.operationError(OperationGrabAccessToken, err)
+		return AuthSession{}, s.operationError(OperationCreateAccessToken, err)
 	}
 	result.Credential = accessToken
 	return result, nil

@@ -30,7 +30,7 @@ func (*fakeAuthClient) CurrentIdentity(context.Context) (string, error) {
 func (*fakeAuthClient) ImpersonateServiceAccount(context.Context, string) (string, string, error) {
 	return "session-jwt", "deploy@example.com", nil
 }
-func (*fakeAuthClient) GrabAccessToken(context.Context) (string, error) {
+func (*fakeAuthClient) CreateAccessToken(context.Context) (string, error) {
 	return "access-token", nil
 }
 

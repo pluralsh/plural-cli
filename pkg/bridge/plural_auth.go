@@ -41,6 +41,6 @@ func (c pluralAuthClient) ImpersonateServiceAccount(_ context.Context, email str
 	return c.client.ImpersonateServiceAccount(email)
 }
 
-func (c pluralAuthClient) GrabAccessToken(context.Context) (string, error) {
-	return c.client.GrabAccessToken()
+func (c pluralAuthClient) CreateAccessToken(context.Context) (string, error) {
+	return c.client.CreateAccessToken()
 }

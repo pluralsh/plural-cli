@@ -28,6 +28,21 @@ func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func TestCreateAccessTokenRequiresPlaintext(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	for _, result := range []string{`null`, `{}`, `{"token":null}`, `{"token":""}`, `{"token":" "}`} {
+		http.DefaultTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			body := `{"data":{"createToken":` + result + `}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		token, err := api.FromConfig(&config.Config{Endpoint: "auth.invalid"}).CreateAccessToken()
+		require.ErrorContains(t, err, "no access token")
+		require.Empty(t, token)
+	}
+}
+
 func TestClientErrorMessages(t *testing.T) {
 	originalTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = originalTransport })
