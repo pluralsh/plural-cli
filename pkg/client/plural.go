@@ -91,12 +91,6 @@ func (p *Plural) AssumeServiceAccount(conf config.Config, man *manifest.ProjectM
 	conf.Email = email
 	conf.Token = jwt
 	p.Client = api.FromConfig(&conf)
-	accessToken, err := p.GrabAccessToken()
-	if err != nil {
-		utils.Error("failed to create access token, bailing")
-		return api.GetErrorResponse(err, "GrabAccessToken")
-	}
-	conf.Token = accessToken
 	config.SetConfig(&conf)
 	return nil
 }

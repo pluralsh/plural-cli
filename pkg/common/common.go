@@ -32,24 +32,21 @@ func HandleLogin(c *cli.Context) error {
 	if loggedIn {
 		return nil
 	}
-	defer func() {
-		loggedIn = true
-	}()
+	err := login(c)
+	loggedIn = err == nil
+	return err
+}
 
-	conf := &config.Config{}
-	conf.Token = ""
-	conf.Endpoint = c.String("endpoint")
-	client := api.FromConfig(conf)
-	persist := c.Command.Name == "login"
-
+func login(c *cli.Context) error {
 	if config.Exists() {
 		conf := config.Read()
 		if Affirm(fmt.Sprintf("It looks like your current Plural user is %s, use this profile?", conf.Email), "PLURAL_LOGIN_AFFIRM_CURRENT_USER") {
-			client = api.FromConfig(&conf)
-			return postLogin(&conf, client, c, persist)
+			return postLogin(&conf, c, false)
 		}
 	}
 
+	conf := &config.Config{Endpoint: c.String("endpoint")}
+	client := api.FromConfig(conf)
 	device, err := client.DeviceLogin()
 	if err != nil {
 		return api.GetErrorResponse(err, "DeviceLogin")
@@ -73,11 +70,11 @@ func HandleLogin(c *cli.Context) error {
 
 	conf.Token = jwt
 	conf.ReportErrors = Affirm("Would you be willing to report any errors to Plural to help with debugging?", "PLURAL_LOGIN_AFFIRM_REPORT_ERRORS")
-	client = api.FromConfig(conf)
-	return postLogin(conf, client, c, persist)
+	return postLogin(conf, c, true)
 }
 
-func postLogin(conf *config.Config, client api.Client, c *cli.Context, persist bool) error {
+func postLogin(conf *config.Config, c *cli.Context, needsToken bool) error {
+	client := api.FromConfig(conf)
 	me, err := client.Me()
 	if err != nil {
 		return api.GetErrorResponse(err, "Me")
@@ -96,21 +93,27 @@ func postLogin(conf *config.Config, client api.Client, c *cli.Context, persist b
 		conf.Email = email
 		conf.Token = jwt
 		fmt.Printf("Assumed service account %s\n", saEmail)
-		config.SetConfig(conf)
 		client = api.FromConfig(conf)
-		if !persist {
-			return nil
+		needsToken = c.Command.Name == "login"
+	}
+
+	// Platform only returns plaintext at creation. Reuse an authenticated
+	// profile and keep temporary service account impersonation in memory.
+	if needsToken {
+		token, err := client.CreateAccessToken()
+		if err != nil {
+			return api.GetErrorResponse(err, "CreateAccessToken")
+		}
+		conf.Token = token
+		if err := conf.Flush(); err != nil {
+			return err
 		}
 	}
 
-	accessToken, err := client.GrabAccessToken()
-	if err != nil {
-		return api.GetErrorResponse(err, "GrabAccessToken")
-	}
-
-	conf.Token = accessToken
-	return conf.Flush()
+	config.SetConfig(conf)
+	return nil
 }
+
 func Preflights(c *cli.Context) error {
 	_, err := RunPreflights(c)
 	return err
