@@ -5,6 +5,7 @@ package capacity
 
 import (
 	"fmt"
+	"math"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -30,11 +31,11 @@ const (
 	microVMBaseOverhead  = 4 * mib
 	microVMOverheadPerGi = 72 * mib
 
-	// These match the operator's disk sizing too: it keeps diskReservePercent of the worker's disk for the image
+	// These match the operator's disk sizing too: it keeps DiskReservePercent of the worker's disk for the image
 	// cache and snapshot staging, and budgets each instance slot its home plus memory-sized snapshots, its own and
-	// suspendedSnapshots more of suspended instances still on the node.
-	diskReservePercent = 20
-	suspendedSnapshots = 1
+	// SuspendedSnapshotsPerInstance more of suspended instances still on the node.
+	DiskReservePercent            = 20
+	SuspendedSnapshotsPerInstance = 1
 )
 
 type Input struct {
@@ -52,8 +53,10 @@ type Input struct {
 	// MaxInstances caps how many instances run at once; 0 fits as many as the node allows.
 	MaxInstances int32
 	// DiskBudget is the node disk this runner may fill: its homes, snapshots and, in microVMs, Docker's images.
-	// Nil leaves disk out of the plan.
+	// Nil leaves disk out of the plan unless ProposeDiskBudget is set.
 	DiskBudget *resource.Quantity
+	// ProposeDiskBudget sizes disk for the requested instances, or one if unspecified, using the instance footprint.
+	ProposeDiskBudget bool
 }
 
 type Plan struct {
@@ -109,15 +112,34 @@ func Size(in Input) (*Plan, error) {
 
 	fits := min(freeMemory/perInstance, freeCPU/instanceCPU)
 	var diskSize resource.Quantity
-	if in.DiskBudget != nil {
-		slot := slotDisk(disk.Value(), instanceMemory, in.MicroVM)
-		usable := in.DiskBudget.Value() * (100 - diskReservePercent) / 100
+	if in.ProposeDiskBudget || in.DiskBudget != nil {
+		const usablePercent = 100 - DiskReservePercent
+		slot, err := slotDisk(disk, instanceMemory, in.MicroVM)
+		if err != nil {
+			return nil, err
+		}
+		if in.DiskBudget != nil {
+			if in.DiskBudget.Cmp(*resource.NewQuantity(math.MaxInt64, resource.BinarySI)) > 0 {
+				return nil, fmt.Errorf("disk budget %s is too large", in.DiskBudget.String())
+			}
+			diskSize = *in.DiskBudget
+		} else {
+			count := min(fits, int64(max(in.MaxInstances, 1)))
+			if slot > (math.MaxInt64/100*usablePercent)/count {
+				return nil, fmt.Errorf("disk requirements for %d devboxes are too large", count)
+			}
+			required := slot * count
+			// Round up to the smallest budget that leaves enough after the worker's reserve.
+			budget := required/usablePercent*100 + (required%usablePercent*100+usablePercent-1)/usablePercent
+			diskSize = *resource.NewQuantity(budget, resource.BinarySI)
+		}
+		budget := diskSize.Value()
+		usable := budget/100*usablePercent + budget%100*usablePercent/100
 		if usable < slot {
 			return nil, fmt.Errorf("not enough disk for a devbox of %s disk and %s memory: it needs %s (its home, snapshots%s), and %s of the %s disk budget is usable after the %d%% kept for images and staging",
-				bytes(disk.Value()), bytes(instanceMemory), bytes(slot), lo(in.MicroVM, " and Docker's disk image", ""), bytes(max(usable, 0)), in.DiskBudget.String(), diskReservePercent)
+				disk.String(), bytes(instanceMemory), bytes(slot), lo(in.MicroVM, " and Docker's disk image", ""), bytes(max(usable, 0)), diskSize.String(), DiskReservePercent)
 		}
 		fits = min(fits, usable/slot)
-		diskSize = *in.DiskBudget
 	}
 	count := int32(fits)
 	if in.MaxInstances > 0 && in.MaxInstances < count {
@@ -144,20 +166,24 @@ func footprint(memory int64, microVM bool) int64 {
 }
 
 // slotDisk is the node disk one instance slot takes: the home (a durable dir on the node), its own snapshot and
-// suspendedSnapshots more, memory-sized, and in a microVM Docker's disk image. The operator sizes that image to the
+// SuspendedSnapshotsPerInstance more, memory-sized, and in a microVM Docker's disk image. The operator sizes that image to the
 // home's size in whole GiB, and until Substrate archives it sparsely, each suspended instance's snapshot holds it
 // in full again.
-func slotDisk(disk, memory int64, microVM bool) int64 {
-	snapshots := int64(1 + suspendedSnapshots)
-	slot := disk + snapshots*memory
-	if microVM {
-		slot += (1 + suspendedSnapshots) * roundUpGiB(disk)
+func slotDisk(disk resource.Quantity, memory int64, microVM bool) (int64, error) {
+	const snapshots = int64(1 + SuspendedSnapshotsPerInstance)
+	if memory > math.MaxInt64/snapshots || disk.Cmp(*resource.NewQuantity(math.MaxInt64-memory*snapshots, resource.BinarySI)) > 0 {
+		return 0, fmt.Errorf("disk requirements for a devbox are too large")
 	}
-	return slot
-}
-
-func roundUpGiB(b int64) int64 {
-	return (b + gib - 1) / gib * gib
+	home := disk.Value()
+	slot := home + snapshots*memory
+	if microVM {
+		imageGiB := (home-1)/gib + 1
+		if imageGiB > (math.MaxInt64-slot)/gib/snapshots {
+			return 0, fmt.Errorf("disk requirements for a microVM devbox are too large")
+		}
+		slot += snapshots * imageGiB * gib
+	}
+	return slot, nil
 }
 
 func lo(cond bool, a, b string) string {

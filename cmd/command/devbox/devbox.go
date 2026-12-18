@@ -50,8 +50,8 @@ var sizingFlags = []cli.Flag{
 	cli.StringFlag{Name: "cpu", Usage: "CPU per devbox (default 2, less on small devices)"},
 	cli.StringFlag{Name: "memory", Usage: "memory per devbox (default 4Gi, 2Gi when that doesn't fit)"},
 	cli.StringFlag{Name: "disk", Usage: "disk per devbox (default 20Gi)"},
-	cli.IntFlag{Name: "max-instances", Usage: "most devboxes of this runner running at once (default: as many as fit)"},
-	cli.StringFlag{Name: "disk-budget", Usage: "node disk this runner's devboxes may fill, e.g. 200Gi (default: the free space the host probe finds under /var/lib/ate, less other runners' budgets; required without the probe)"},
+	cli.IntFlag{Name: "max-instances", Usage: "most devboxes of this runner running at once (default: as many as fit, or one for a new WSL budget proposal)"},
+	cli.StringFlag{Name: "disk-budget", Usage: "node disk this runner's devboxes may fill, e.g. 80Gi. On WSL, confirm a proposed budget interactively or set this flag. Elsewhere, defaults to free space under /var/lib/ate less other runners' budgets"},
 	cli.StringFlag{Name: "runner-chart-version", Usage: "devbox-runner chart version", Value: bootstrap.DefaultRunnerVersion},
 	cli.StringFlag{Name: "charts-url", Usage: "Helm repository (oci:// or https://) with the agent-substrate and devbox-runner charts, e.g. a mirror", Value: bootstrap.ChartsRepository},
 }

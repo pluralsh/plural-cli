@@ -6,6 +6,7 @@ package preflight
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -51,6 +52,9 @@ var (
 	WarnDisk   = resource.MustParse("60Gi")
 )
 
+// Match WSL and WSL2 release markers without treating e.g. "awslinux" as WSL.
+var wslKernel = regexp.MustCompile(`(?i)microsoft|(^|[^a-z])wsl([^a-z]|$)`)
+
 // Node is what the checks learned about the device's node.
 type Node struct {
 	Name     string
@@ -61,6 +65,7 @@ type Node struct {
 	ProxyARP bool
 	DiskFree resource.Quantity
 	Probed   bool
+	WSL      bool
 }
 
 type Report struct {
@@ -89,6 +94,8 @@ type Options struct {
 	Sandbox string
 	// SkipProbe skips the host probe pod, for clusters whose admission policy rejects it.
 	SkipProbe bool
+	// SkipWSLProbe skips the host probe on WSL when the caller only needs it for automatic disk sizing.
+	SkipWSLProbe bool
 	// SubstrateInstalled is set on re-runs, once the project's Agent Substrate (with its own CloudNativePG) is here.
 	SubstrateInstalled bool
 }
@@ -113,10 +120,12 @@ func Run(ctx context.Context, client kubernetes.Interface, opts Options) (*Repor
 	if node == nil {
 		return r, nil
 	}
-
-	if opts.SkipProbe {
+	switch {
+	case opts.SkipWSLProbe && node.WSL:
+		r.add("host probe", Warn, "skipped: the WSL virtual disk does not show Windows drive free space", "")
+	case opts.SkipProbe:
 		r.add("host probe", Warn, "skipped: /dev/kvm, sysctls and free disk weren't checked", "")
-	} else {
+	default:
 		out, err := RunProbe(ctx, client, node.Name)
 		if err != nil {
 			r.add("host probe", Fail, err.Error(), probeFix(err))
@@ -124,7 +133,7 @@ func Run(ctx context.Context, client kubernetes.Interface, opts Options) (*Repor
 			r.add("host probe", Fail, err.Error(), "")
 		} else {
 			node.Probed, node.KVM, node.ProxyARP, node.DiskFree = true, probe.KVM, probe.ProxyARP, probe.DiskFree
-			checkDisk(r, probe.DiskFree)
+			checkDisk(r, node)
 		}
 	}
 	r.Sandbox = resolveSandbox(r, node, opts.Sandbox)
@@ -213,6 +222,7 @@ func checkNode(ctx context.Context, r *Report, client kubernetes.Interface) (*No
 	node := &Node{
 		Name:   n.Name,
 		Arch:   n.Status.NodeInfo.Architecture,
+		WSL:    wslKernel.MatchString(n.Status.NodeInfo.KernelVersion),
 		CPU:    n.Status.Allocatable[corev1.ResourceCPU],
 		Memory: n.Status.Allocatable[corev1.ResourceMemory],
 	}
@@ -234,14 +244,18 @@ func checkNode(ctx context.Context, r *Report, client kubernetes.Interface) (*No
 	return node, nil
 }
 
-func checkDisk(r *Report, free resource.Quantity) {
+func checkDisk(r *Report, node *Node) {
+	free := node.DiskFree
 	switch {
 	case free.Cmp(MinDisk) < 0:
 		r.add("disk", Fail, fmt.Sprintf("%s free under /var/lib/ate, below the %s minimum", free.String(), MinDisk.String()),
 			"Devbox homes, snapshots and images all live on this disk. Free up space or add a larger disk.")
+	case free.Cmp(WarnDisk) < 0 && node.WSL:
+		r.add("disk", Warn, fmt.Sprintf("Only %s free on the WSL virtual disk. Snapshots can quickly fill it.", free.String()),
+			"Check --disk-budget against free space on the Windows drive and other runners' budgets.")
 	case free.Cmp(WarnDisk) < 0:
 		r.add("disk", Warn, fmt.Sprintf("%s free under /var/lib/ate: snapshots fill it quickly", free.String()), "")
-	default:
+	case !node.WSL:
 		r.add("disk", Pass, free.String()+" free under /var/lib/ate", "")
 	}
 }

@@ -109,6 +109,19 @@ func TestSizeTooSmall(t *testing.T) {
 	assert.ErrorContains(t, err, "not enough room")
 }
 
+func TestSizeRejectsDiskOverflow(t *testing.T) {
+	in := capacity.Input{
+		NodeCPU: q("32"), NodeMemory: q("64Gi"), MicroVM: true,
+		InstanceDisk: qp("6Ei"), ProposeDiskBudget: true,
+	}
+	_, err := capacity.Size(in)
+	assert.ErrorContains(t, err, "disk requirements for a microVM devbox are too large")
+
+	in.ProposeDiskBudget, in.DiskBudget = false, qp("200Gi")
+	_, err = capacity.Size(in)
+	assert.ErrorContains(t, err, "disk requirements for a microVM devbox are too large")
+}
+
 func TestSizeRejectsZeroAndNegative(t *testing.T) {
 	node := capacity.Input{NodeCPU: q("8"), NodeMemory: q("16Gi")}
 

@@ -13,6 +13,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/json"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"sigs.k8s.io/yaml"
 
 	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
@@ -315,11 +320,147 @@ func TestEnsureRunner(t *testing.T) {
 			*a.Helm.Chart == "devbox-runner" && *a.Helm.Version == "0.1.0"
 	})).Return(&consoleclient.ServiceDeploymentExtended{ID: "s1"}, nil)
 
-	r, err := b.EnsureRunner(cluster, runner(), "0.1.0")
+	r, err := b.EnsureRunner(t.Context(), nil, cluster, runner(), "0.1.0", true)
 	require.NoError(t, err)
 	assert.Equal(t, "s1", r.ServiceID)
 	assert.Equal(t, "microvm", r.SandboxClass)
 	assert.Equal(t, int32(2), r.MaxInstances)
+	assert.True(t, r.DiskBudgetConfirmedOnWSL)
+}
+
+func appliedRunner(t *testing.T, r bootstrap.Runner, owner string) *unstructured.Unstructured {
+	t.Helper()
+	values, err := bootstrap.RunnerValues(r)
+	require.NoError(t, err)
+	data, err := yaml.YAMLToJSON([]byte(values))
+	require.NoError(t, err)
+	obj := &unstructured.Unstructured{}
+	require.NoError(t, json.Unmarshal(data, &obj.Object))
+	obj.SetAPIVersion("deployments.plural.sh/v1alpha1")
+	obj.SetKind("DevboxRunner")
+	obj.SetName(r.Name)
+	obj.SetUID("runner-uid")
+	obj.SetAnnotations(map[string]string{bootstrap.OwningInventoryAnnotation: owner})
+	return obj
+}
+
+func TestEnsureRunnerResumesInterruptedWSLAdd(t *testing.T) {
+	b, client, _ := newBootstrapper(t)
+	ctx := t.Context()
+	device := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	cluster := &state.Cluster{ID: "c1", Handle: "devbox-orin-abc123"}
+	name := "devbox-runner-extra"
+	plan := runner()
+	plan.Name = "extra"
+	client.On("GetClusterService", (*string)(nil), &name, &cluster.Handle).Return(nil, notFound()).Once()
+	client.On("CreateClusterService", &cluster.ID, (*string)(nil), mock.Anything).
+		Return(nil, errors.New("connection lost after creating service")).Once()
+	client.On("GetClusterService", (*string)(nil), &name, &cluster.Handle).
+		Return(&consoleclient.ServiceDeploymentExtended{
+			ID: "s1", Cluster: &consoleclient.BaseClusterFragment{ID: cluster.ID}, Status: consoleclient.ServiceDeploymentStatusSynced,
+			Components: []*consoleclient.ServiceDeploymentExtended_Components{{
+				Name: plan.Name, Kind: "DevboxRunner", Group: new(bootstrap.DevboxRunners.Group), UID: new("runner-uid"), Synced: true,
+			}},
+		}, nil).Once()
+
+	record, err := b.EnsureRunner(ctx, device, cluster, plan, "0.1.0", true)
+	require.ErrorContains(t, err, "connection lost after creating service")
+	require.Nil(t, record)
+
+	_, err = device.Resource(bootstrap.DevboxRunners).Create(ctx, appliedRunner(t, plan, "s1"), metav1.CreateOptions{})
+	require.NoError(t, err)
+	record, err = b.EnsureRunner(ctx, device, cluster, plan, "0.1.0", true)
+	require.NoError(t, err)
+	assert.Equal(t, "s1", record.ServiceID)
+	assert.Equal(t, "200Gi", record.DiskBudget)
+	assert.True(t, record.DiskBudgetConfirmedOnWSL)
+	client.AssertNumberOfCalls(t, "CreateClusterService", 1)
+}
+
+func TestEnsureRunnerDoesNotRecordUnverifiedWSLBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		noObject    bool
+		serviceEdit func(*consoleclient.ServiceDeploymentExtended)
+		objectEdit  func(*testing.T, *unstructured.Unstructured)
+		want        string
+	}{
+		{name: "not yet applied", noObject: true, want: "wait for the service to sync"},
+		{name: "pending service update", want: "Console service is STALE", serviceEdit: func(s *consoleclient.ServiceDeploymentExtended) {
+			s.Status = consoleclient.ServiceDeploymentStatusStale
+		}},
+		{name: "dry run", want: "dry-run mode", serviceEdit: func(s *consoleclient.ServiceDeploymentExtended) {
+			s.DryRun = new(true)
+		}},
+		{name: "unsynced component", want: "until Console reports its applied DevboxRunner is synced", serviceEdit: func(s *consoleclient.ServiceDeploymentExtended) {
+			s.Components[0].Synced = false
+		}},
+		{name: "component for previous object", want: "until Console reports its applied DevboxRunner is synced", serviceEdit: func(s *consoleclient.ServiceDeploymentExtended) {
+			s.Components[0].UID = new("old-uid")
+		}},
+		{name: "wrong cluster", want: "missing its device identity", serviceEdit: func(s *consoleclient.ServiceDeploymentExtended) {
+			s.Cluster.ID = "different-cluster"
+		}},
+		{name: "deleting service", want: "or is being deleted", serviceEdit: func(s *consoleclient.ServiceDeploymentExtended) {
+			s.DeletedAt = new("2026-12-18T15:00:00Z")
+		}},
+		{name: "deleting runner", want: "its DevboxRunner is being deleted", objectEdit: func(t *testing.T, obj *unstructured.Unstructured) {
+			obj.SetDeletionTimestamp(new(metav1.Now()))
+		}},
+		{name: "different owner", want: "not owned by the Console service", objectEdit: func(t *testing.T, obj *unstructured.Unstructured) {
+			obj.SetAnnotations(map[string]string{bootstrap.OwningInventoryAnnotation: "another-service"})
+		}},
+		{name: "missing budget", want: "without a positive disk budget", objectEdit: func(t *testing.T, obj *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(obj.Object, "spec", "workerPool", "diskSize")
+		}},
+		{name: "different budget", want: "applied disk budget of 300Gi and an approved budget of 200Gi", objectEdit: func(t *testing.T, obj *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(obj.Object, "300Gi", "spec", "workerPool", "diskSize"))
+		}},
+		{name: "scales beyond one worker", want: "different sizing", objectEdit: func(t *testing.T, obj *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(obj.Object, map[string]any{"maxReplicas": int64(2)}, "spec", "workerPool", "autoscaling"))
+		}},
+		{name: "block storage", want: "different storage settings", objectEdit: func(t *testing.T, obj *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(obj.Object, "Block", "spec", "home", "storage"))
+		}},
+		{name: "different snapshot capacity", want: "different storage settings", objectEdit: func(t *testing.T, obj *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(obj.Object, int64(0), "spec", "workerPool", "suspendedSnapshotsPerInstance"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, client, _ := newBootstrapper(t)
+			cluster := &state.Cluster{ID: "c1", Handle: "devbox-orin-abc123"}
+			name := "devbox-runner-default"
+			plan := runner()
+			service := &consoleclient.ServiceDeploymentExtended{
+				ID: "s1", Cluster: &consoleclient.BaseClusterFragment{ID: cluster.ID}, Status: consoleclient.ServiceDeploymentStatusHealthy,
+				Components: []*consoleclient.ServiceDeploymentExtended_Components{{
+					Name: plan.Name, Kind: "DevboxRunner", Group: new(bootstrap.DevboxRunners.Group), UID: new("runner-uid"), Synced: true,
+				}},
+			}
+			if tc.serviceEdit != nil {
+				tc.serviceEdit(service)
+			}
+			client.On("GetClusterService", (*string)(nil), &name, &cluster.Handle).Return(service, nil)
+			device := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+			if !tc.noObject {
+				obj := appliedRunner(t, plan, "s1")
+				if tc.objectEdit != nil {
+					tc.objectEdit(t, obj)
+				}
+				_, err := device.Resource(bootstrap.DevboxRunners).Create(t.Context(), obj, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+
+			record, err := b.EnsureRunner(t.Context(), device, cluster, plan, "0.1.0", true)
+			require.ErrorContains(t, err, tc.want)
+			assert.Nil(t, record)
+
+			record, err = b.EnsureRunner(t.Context(), nil, cluster, plan, "0.1.0", false)
+			require.NoError(t, err)
+			assert.Equal(t, "s1", record.ServiceID)
+			assert.False(t, record.DiskBudgetConfirmedOnWSL)
+		})
+	}
 }
 
 func TestChartsURLOverride(t *testing.T) {
@@ -332,7 +473,7 @@ func TestChartsURLOverride(t *testing.T) {
 		return *a.Helm.URL == "https://charts.example.com"
 	})).Return(&consoleclient.ServiceDeploymentExtended{ID: "s1"}, nil)
 
-	_, err := b.EnsureRunner(cluster, runner(), "0.1.0")
+	_, err := b.EnsureRunner(t.Context(), nil, cluster, runner(), "0.1.0", false)
 	require.NoError(t, err)
 }
 

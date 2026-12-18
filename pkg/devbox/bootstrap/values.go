@@ -22,7 +22,8 @@ const (
 	// runner services depend on.
 	SubstrateService = "agent-substrate"
 	// RunnerNamespace holds the runner releases; DevboxRunners themselves are cluster-scoped.
-	RunnerNamespace = "plrl-devbox"
+	RunnerNamespace   = "plrl-devbox"
+	runnerHomeStorage = "Snapshot"
 
 	// DeviceTag marks the clusters `plural devbox up` set up; the substrate global service targets it.
 	DeviceTagName  = "plural.sh/devbox"
@@ -61,7 +62,7 @@ func RunnerValues(r Runner) (string, error) {
 			"memory": r.Plan.InstanceMemory.String(),
 			"disk":   r.Plan.InstanceDisk.String(),
 		},
-		"home": map[string]any{"storage": "Snapshot"},
+		"home": map[string]any{"storage": runnerHomeStorage},
 		"workerPool": map[string]any{
 			"sandboxClass": r.Sandbox,
 			"replicas":     1,

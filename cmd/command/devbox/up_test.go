@@ -3,6 +3,7 @@ package devbox
 import (
 	"flag"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -93,6 +94,9 @@ func TestDiskBudget(t *testing.T) {
 
 	_, err = diskBudget("", st, &preflight.Node{}, "second")
 	assert.ErrorContains(t, err, "set --disk-budget", "without a probe the flag is required")
+	b, err = diskBudget("", st, &preflight.Node{}, "first")
+	require.NoError(t, err)
+	assert.Equal(t, "200Gi", b.String(), "a Linux re-run can keep its budget without a probe")
 	_, err = diskBudget("", st, &preflight.Node{Probed: true, DiskFree: resource.MustParse("150Gi")}, "second")
 	assert.ErrorContains(t, err, "no disk left")
 	_, err = diskBudget("0", st, probed, "second")
@@ -106,6 +110,77 @@ func TestDiskBudget(t *testing.T) {
 	b, err = diskBudget("", st, probed, "first")
 	require.NoError(t, err)
 	assert.Equal(t, "200Gi", b.String(), "a runner with a budget keeps it")
+}
+
+func TestWSLRunnerBudgetProposal(t *testing.T) {
+	node := &preflight.Node{
+		CPU: resource.MustParse("16"), Memory: resource.MustParse("64Gi"),
+		WSL: true, Probed: true, DiskFree: resource.MustParse("941Gi"),
+	}
+	report := &preflight.Report{Node: node, Sandbox: preflight.SandboxGVisor}
+	st := &state.State{}
+
+	c := sizingContext(t)
+	assert.True(t, needsWSLDiskBudget(c, node, nil))
+	r, err := planDefaultRunner(c, nil, st, report)
+	require.NoError(t, err)
+	assert.Equal(t, "20Gi", r.Plan.InstanceDisk.String())
+	assert.Equal(t, "35Gi", r.Plan.DiskSize.String())
+	assert.EqualValues(t, 1, r.Plan.MaxInstances)
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		assert.ErrorContains(t, confirmWSLDiskBudget(c, st, node, r), "--disk-budget for non-interactive use")
+	}
+
+	recordDefaultRunner(st, r, true)
+	path := filepath.Join(t.TempDir(), "devbox.yml")
+	require.NoError(t, st.SaveTo(path))
+	st, err = state.LoadFrom(path)
+	require.NoError(t, err)
+	own := st.Runner(bootstrap.DefaultRunnerName)
+	assert.False(t, needsWSLDiskBudget(c, node, own))
+	assert.NoError(t, confirmWSLDiskBudget(c, st, node, r))
+	r, err = planDefaultRunner(c, nil, st, report)
+	require.NoError(t, err)
+	assert.Equal(t, "35Gi", r.Plan.DiskSize.String())
+
+	// Legacy budgets are untrusted with or without a probe.
+	own.DiskBudget, own.DiskBudgetConfirmedOnWSL = "941Gi", false
+	node.Probed = false
+	assert.True(t, needsWSLDiskBudget(c, node, own))
+	r, err = planDefaultRunner(c, nil, st, report)
+	require.NoError(t, err)
+	assert.Equal(t, "35Gi", r.Plan.DiskSize.String())
+
+	own.MaxInstances = 3
+	r, err = planDefaultRunner(c, nil, st, report)
+	require.NoError(t, err)
+	assert.Equal(t, "35Gi", r.Plan.DiskSize.String(), "start with one instance if the legacy budget and count were inferred")
+	node.Probed = true
+	_, err = diskBudget("", st, node, bootstrap.DefaultRunnerName)
+	assert.ErrorContains(t, err, "WSL disk budget must be explicit or confirmed")
+
+	c = sizingContext(t, "--disk", "30Gi", "--max-instances", "2")
+	added, err := planRunner(c, st, node, report.Sandbox, "small", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "95Gi", added.Plan.DiskSize.String())
+	assert.EqualValues(t, 2, added.Plan.MaxInstances)
+
+	added, err = planRunner(sizingContext(t), st, node, preflight.SandboxMicroVM, "small", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "85Gi", added.Plan.DiskSize.String())
+
+	c = sizingContext(t, "--disk-budget", "60Gi")
+	r, err = planDefaultRunner(c, nil, st, report)
+	require.NoError(t, err)
+	assert.Equal(t, "60Gi", r.Plan.DiskSize.String())
+	assert.NoError(t, confirmWSLDiskBudget(c, st, node, r))
+
+	recordDefaultRunner(st, r, true)
+	c = sizingContext(t, "--max-instances", "2")
+	assert.True(t, needsWSLDiskBudget(c, node, st.Runner(bootstrap.DefaultRunnerName)))
+	r, err = planDefaultRunner(c, nil, st, report)
+	require.NoError(t, err)
+	assert.Equal(t, "70Gi", r.Plan.DiskSize.String())
 }
 
 func TestCharts(t *testing.T) {
@@ -183,7 +258,7 @@ func TestRecordDefaultRunner(t *testing.T) {
 
 	// A re-run replaces the recorded plan.
 	st := &state.State{Runners: []state.Runner{{Name: bootstrap.DefaultRunnerName, Catalog: true, SandboxClass: "gvisor", MaxInstances: 9}}}
-	recordDefaultRunner(st, r)
+	recordDefaultRunner(st, r, false)
 	require.Len(t, st.Runners, 1)
 	got := st.Runners[0]
 	assert.True(t, got.Catalog)
