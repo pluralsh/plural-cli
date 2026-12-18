@@ -1,8 +1,11 @@
 package up
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 
 	"github.com/pluralsh/plural-cli/pkg/utils"
 	"github.com/pluralsh/plural-cli/pkg/utils/git"
@@ -15,42 +18,29 @@ func (c *Context) Prune() error {
 		})
 	}
 
-	repoRoot, err := git.Root()
-	if err != nil {
-		return err
-	}
+	return c.pruneManagement(false)
+}
 
-	if err := c.runCheckpoint(c.Manifest.Checkpoint, "prune:mgmt", func() error {
+func (c *Context) pruneManagement(byok bool) error {
+	return c.runCheckpoint(c.Manifest.Checkpoint, "prune:mgmt", func() error {
 		utils.Highlight("\nCleaning up unneeded resources...\n\n")
-
-		toRemove := []string{
-			"null_resource.console",
-			"helm_release.certmanager",
-			"helm_release.flux",
-			"helm_release.runtime",
-			"helm_release.console",
-			"kubernetes_namespace.infra",
-			"kubernetes_secret.runtime_config",
-			"kubernetes_secret.console_config",
+		repoRoot, err := git.Root()
+		if err != nil {
+			return err
 		}
 
-		for _, field := range toRemove {
-			if err := stateRm("./terraform/mgmt", field); err != nil {
-				return err
-			}
+		if err := pruneState("./terraform/mgmt", byok); err != nil {
+			return err
 		}
-		return nil
-	}); err != nil {
-		return err
-	}
 
-	_ = os.Remove("./terraform/mgmt/console.tf")
-	_ = os.Remove("./terraform/mgmt/config_secrets.tf")
-	_ = os.RemoveAll("./temp")
-	_ = os.RemoveAll("./terraform/apps")
-	_ = os.Remove("./context.yaml")
+		_ = os.Remove("./terraform/mgmt/console.tf")
+		_ = os.Remove("./terraform/mgmt/config_secrets.tf")
+		_ = os.RemoveAll("./temp")
+		_ = os.RemoveAll("./terraform/apps")
+		_ = os.Remove("./context.yaml")
 
-	return git.Sync(repoRoot, "Post-setup resource cleanup", true)
+		return git.Sync(repoRoot, "Post-setup resource cleanup", true)
+	})
 }
 
 func (c *Context) pruneCloud() error {
@@ -65,52 +55,48 @@ func (c *Context) pruneCloud() error {
 	return git.Sync(repoRoot, "Post-setup resource cleanup", true)
 }
 
-func stateRm(dir, field string) error {
-	cmd := exec.Command("terraform", "state", "rm", field)
+// List without filters: Terraform rejects a missing address even on state list.
+// A previous attempt can have removed some or all of these resources already.
+func pruneState(dir string, byok bool) error {
+	cmd := exec.Command("terraform", "state", "list")
 	cmd.Dir = dir
-	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("listing bootstrap state: %w", err)
+	}
+
+	targets := pruneTargets(string(out), byok)
+	if len(targets) == 0 {
+		return nil
+	}
+
+	rm := terraformCmd{dir: dir, cmd: "state", args: append([]string{"rm"}, targets...)}
+	if err := rm.run(); err != nil {
+		return fmt.Errorf("removing bootstrap resources from state: %w", err)
+	}
+	return nil
 }
 
-// stateRmBestEffort is like stateRm but silently ignores the case where the
-// resource was never in state (e.g. install_prereqs=false skipped certmanager/flux).
-func stateRmBestEffort(dir, field string) {
-	_ = stateRm(dir, field)
-}
+func pruneTargets(state string, byok bool) []string {
+	resources := []string{
+		"null_resource.console",
+		"helm_release.certmanager",
+		"helm_release.flux",
+		"helm_release.runtime",
+		"helm_release.console",
+	}
+	if !byok {
+		resources = append(resources, "kubernetes_namespace.infra", "kubernetes_secret.runtime_config", "kubernetes_secret.console_config")
+	}
 
-// pruneBYOK removes the bootstrap helm/null resources from terraform state and
-// cleans up the one-shot files used during installation (no cloud infra to touch).
-func (c *Context) pruneBYOK() error {
-	return c.runCheckpoint(c.Manifest.Checkpoint, "prune:mgmt", func() error {
-		utils.Highlight("\nCleaning up unneeded resources...\n\n")
-
-		// These may or may not be in state depending on install_prereqs value.
-		stateRmBestEffort("./terraform/mgmt", "helm_release.certmanager")
-		stateRmBestEffort("./terraform/mgmt", "helm_release.flux")
-
-		// These are always created for BYOK.
-		required := []string{
-			"null_resource.console",
-			"helm_release.runtime",
-			"helm_release.console",
+	present := make([]string, 0, len(resources))
+	for line := range strings.Lines(state) {
+		address := strings.TrimSpace(line)
+		resource, _, _ := strings.Cut(address, "[")
+		if slices.Contains(resources, resource) {
+			present = append(present, address)
 		}
-		for _, field := range required {
-			if err := stateRm("./terraform/mgmt", field); err != nil {
-				return err
-			}
-		}
-
-		_ = os.Remove("./terraform/mgmt/console.tf")
-		_ = os.Remove("./terraform/mgmt/config_secrets.tf")
-		_ = os.RemoveAll("./temp")
-		_ = os.RemoveAll("./terraform/apps")
-		_ = os.Remove("./context.yaml")
-
-		repoRoot, err := git.Root()
-		if err != nil {
-			return err
-		}
-		return git.Sync(repoRoot, "Post-setup resource cleanup", true)
-	})
+	}
+	return present
 }
