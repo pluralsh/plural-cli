@@ -30,7 +30,6 @@ type Client interface {
 	Login(email string, pwd string) (string, error)
 	ImpersonateServiceAccount(email string) (string, string, error)
 	CreateAccessToken() (string, error)
-	GrabAccessToken() (string, error)
 	ListKeys(emails []string) ([]*PublicKey, error)
 	CreateKey(name string, content string) error
 	GetEabCredential(cluster string, provider string) (*EabCredential, error)
