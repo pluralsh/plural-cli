@@ -4,15 +4,24 @@
 package bootstrap
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 
 	consoleclient "github.com/pluralsh/console/go/client"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/pluralsh/plural-cli/pkg/console"
 	consoleerrors "github.com/pluralsh/plural-cli/pkg/console/errors"
+	"github.com/pluralsh/plural-cli/pkg/devbox/capacity"
 	"github.com/pluralsh/plural-cli/pkg/devbox/naming"
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
 )
@@ -336,7 +345,7 @@ func (b *Bootstrapper) DetachRunner(cluster *state.Cluster) (bool, error) {
 
 // EnsureRunner creates the runner's service on the device cluster, or keeps an existing one as is (later edits
 // happen in Console).
-func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version string) (*state.Runner, error) {
+func (b *Bootstrapper) EnsureRunner(ctx context.Context, device dynamic.Interface, cluster *state.Cluster, r Runner, version string, wsl bool) (*state.Runner, error) {
 	name := naming.RunnerService(r.Name)
 	existing, err := b.Console.GetClusterService(nil, &name, &cluster.Handle)
 	if err != nil && !consoleerrors.NotFound(err) {
@@ -354,7 +363,15 @@ func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version st
 	}
 	if err == nil && existing != nil {
 		// Only a run that stopped before saving the state gets here; the service keeps the values it was created with.
-		b.logf("Runner %s already exists; recording this run's sizes for it", r.Name)
+		if wsl {
+			if err := verifyExistingWSLRunner(ctx, device, cluster, existing, r); err != nil {
+				return nil, err
+			}
+			record.DiskBudgetConfirmedOnWSL = true
+			b.logf("Runner %s already exists; recording its verified sizes", r.Name)
+		} else {
+			b.logf("Runner %s already exists; recording this run's sizes for it", r.Name)
+		}
 		record.ServiceID = existing.ID
 		return record, nil
 	}
@@ -380,7 +397,109 @@ func (b *Bootstrapper) EnsureRunner(cluster *state.Cluster, r Runner, version st
 	}
 	b.logf("Created runner %s (%s, %s at once)", r.Name, r.Sandbox, Devboxes(r.Plan.MaxInstances))
 	record.ServiceID = created.ID
+	record.DiskBudgetConfirmedOnWSL = wsl
 	return record, nil
+}
+
+// verifyExistingWSLRunner only adopts an applied runner owned by the service with the sizes the user approved.
+func verifyExistingWSLRunner(ctx context.Context, device dynamic.Interface, cluster *state.Cluster, service *consoleclient.ServiceDeploymentExtended, r Runner) error {
+	if cluster.ID == "" || service.ID == "" || service.Cluster == nil || service.Cluster.ID != cluster.ID || service.DeletedAt != nil {
+		return fmt.Errorf("cannot recover runner %s: the Console service is missing its device identity or is being deleted", r.Name)
+	}
+	if service.DryRun != nil && *service.DryRun {
+		return fmt.Errorf("cannot recover runner %s while its Console service is in dry-run mode", r.Name)
+	}
+	// Console marks pending edits STALE even if a component still reports its previous sync.
+	if service.Status != consoleclient.ServiceDeploymentStatusHealthy && service.Status != consoleclient.ServiceDeploymentStatusSynced {
+		return fmt.Errorf("runner %s's Console service is %s; check its sync status in Console before retrying runner add", r.Name, service.Status)
+	}
+	if device == nil {
+		return fmt.Errorf("cannot recover runner %s without a device Kubernetes client", r.Name)
+	}
+	obj, err := device.Resource(DevboxRunners).Get(ctx, r.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("runner %s already exists in Console but its DevboxRunner has not been applied yet; wait for the service to sync, then retry runner add", r.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("reading the existing DevboxRunner %s: %w", r.Name, err)
+	}
+	if obj.GetDeletionTimestamp() != nil || obj.GetAnnotations()[OwningInventoryAnnotation] != service.ID {
+		return fmt.Errorf("cannot recover runner %s: its DevboxRunner is being deleted or is not owned by the Console service", r.Name)
+	}
+	if !hasSyncedRunnerComponent(service, obj) {
+		return fmt.Errorf("cannot recover runner %s until Console reports its applied DevboxRunner is synced", r.Name)
+	}
+	return verifyAppliedRunnerSizing(obj, r)
+}
+
+func verifyAppliedRunnerSizing(obj *unstructured.Unstructured, r Runner) error {
+	var live struct {
+		Home struct {
+			Storage string `json:"storage"`
+		} `json:"home"`
+		Resources struct {
+			CPU    resource.Quantity `json:"cpu"`
+			Memory resource.Quantity `json:"memory"`
+			Disk   resource.Quantity `json:"disk"`
+		} `json:"resources"`
+		WorkerPool struct {
+			DiskSize                      resource.Quantity           `json:"diskSize"`
+			Replicas                      int32                       `json:"replicas"`
+			MaxInstances                  int32                       `json:"maxInstances"`
+			SandboxClass                  string                      `json:"sandboxClass"`
+			Resources                     corev1.ResourceRequirements `json:"resources"`
+			Autoscaling                   *struct{}                   `json:"autoscaling"`
+			AdditionalPools               []struct{}                  `json:"additionalPools"`
+			Zones                         []string                    `json:"zones"`
+			DiskReservePercent            *int32                      `json:"diskReservePercent"`
+			SuspendedSnapshotsPerInstance *int32                      `json:"suspendedSnapshotsPerInstance"`
+		} `json:"workerPool"`
+	}
+	spec, found, err := unstructured.NestedMap(obj.Object, "spec")
+	if err != nil || !found {
+		return fmt.Errorf("cannot read the applied spec for runner %s", r.Name)
+	}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(spec, &live); err != nil {
+		return fmt.Errorf("reading the applied sizes for runner %s: %w", r.Name, err)
+	}
+
+	pool, plan := live.WorkerPool, r.Plan
+	if pool.DiskSize.Sign() <= 0 {
+		return fmt.Errorf("cannot recover runner %s without a positive disk budget; set its disk budget in Console first", r.Name)
+	}
+	if pool.DiskSize.Cmp(plan.DiskSize) != 0 {
+		return fmt.Errorf("runner %s has an applied disk budget of %s and an approved budget of %s; if the applied limit fits on the Windows drive, retry with --disk-budget %s",
+			r.Name, pool.DiskSize.String(), plan.DiskSize.String(), pool.DiskSize.String())
+	}
+	if live.Home.Storage != runnerHomeStorage ||
+		(pool.DiskReservePercent != nil && *pool.DiskReservePercent != capacity.DiskReservePercent) ||
+		(pool.SuspendedSnapshotsPerInstance != nil && *pool.SuspendedSnapshotsPerInstance != capacity.SuspendedSnapshotsPerInstance) {
+		return fmt.Errorf("runner %s already exists with different storage settings; review its home storage and snapshot capacity in Console before retrying runner add", r.Name)
+	}
+	if pool.Replicas != 1 || pool.Autoscaling != nil || len(pool.AdditionalPools) != 0 || len(pool.Zones) != 0 ||
+		pool.MaxInstances != plan.MaxInstances || pool.SandboxClass != r.Sandbox ||
+		pool.Resources.Requests.Cpu().Cmp(plan.WorkerCPU) != 0 || pool.Resources.Limits.Cpu().Cmp(plan.WorkerCPU) != 0 ||
+		pool.Resources.Requests.Memory().Cmp(plan.WorkerMemory) != 0 || pool.Resources.Limits.Memory().Cmp(plan.WorkerMemory) != 0 ||
+		live.Resources.CPU.Cmp(plan.InstanceCPU) != 0 || live.Resources.Memory.Cmp(plan.InstanceMemory) != 0 ||
+		live.Resources.Disk.Cmp(plan.InstanceDisk) != 0 {
+		return fmt.Errorf("runner %s already exists with different sizing (sandbox %s, max instances %d, instance CPU %s, memory %s, disk %s); review its sizing in Console before retrying runner add",
+			r.Name, pool.SandboxClass, pool.MaxInstances, live.Resources.CPU.String(), live.Resources.Memory.String(), live.Resources.Disk.String())
+	}
+	return nil
+}
+
+func hasSyncedRunnerComponent(service *consoleclient.ServiceDeploymentExtended, obj *unstructured.Unstructured) bool {
+	if obj.GetUID() == "" {
+		return false
+	}
+	for _, component := range service.Components {
+		if component.GetKind() == obj.GetKind() && component.GetName() == obj.GetName() &&
+			component.GetGroup() != nil && *component.GetGroup() == DevboxRunners.Group &&
+			component.GetUID() != nil && *component.GetUID() == string(obj.GetUID()) {
+			return component.GetSynced()
+		}
+	}
+	return false
 }
 
 // Devboxes is "up to n devboxes", or "1 devbox".
