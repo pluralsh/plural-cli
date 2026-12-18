@@ -24,10 +24,7 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/utils/git"
 )
 
-const (
-	defaultBootstrapBranch = "main"
-	noneOption             = "None"
-)
+const noneOption = "None"
 
 type Plural struct {
 	client.Plural
@@ -68,7 +65,7 @@ func Command(clients client.Plural) cli.Command {
 			cli.StringFlag{
 				Name:  "git-ref",
 				Usage: "branch or tag name to use for cloning the bootstrap repository",
-				Value: defaultBootstrapBranch,
+				Value: up.DefaultBootstrapBranch,
 			},
 		},
 		Action: common.LatestVersion(p.handleUp),
@@ -128,8 +125,6 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	}
 	ctx.IgnorePreflights(c.Bool("ignore-preflights") || dryRun)
 
-	byok := ctx.Provider.Name() == api.BYOK
-
 	if cloud {
 		id, err := getCluster(cd)
 		if err != nil {
@@ -138,13 +133,10 @@ func (p *Plural) handleUp(c *cli.Context) error {
 
 		ctx.ImportCluster = lo.ToPtr(id)
 		ctx.CloudCluster = name
-		if byok {
-			if err := p.InitConsoleClient("", ""); err != nil {
-				return err
-			}
-			if err := p.ReinstallOperator(c, lo.ToPtr(id), nil, ""); err != nil {
-				return err
-			}
+		if ctx.Provider.Name() == api.BYOK {
+			// Cloud BYOK has no bootstrap or Terraform step. Installing the
+			// operator is the entire deployment, including on an existing repo.
+			return p.cloudBYOK(c, id)
 		}
 	}
 
@@ -152,8 +144,7 @@ func (p *Plural) handleUp(c *cli.Context) error {
 		return err
 	}
 
-	gitRef := lo.Ternary(len(c.String("git-ref")) > 0, c.String("git-ref"), defaultBootstrapBranch)
-	dir, err := ctx.Generate(gitRef)
+	dir, err := ctx.Generate(c.String("git-ref"))
 	defer func() { os.RemoveAll(dir) }()
 	if err != nil {
 		return err
@@ -182,13 +173,23 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	}
 
 	utils.Success("Finished setting up your management cluster!\n")
-	if byok && cloud {
-		utils.Highlight("Since you're using BYOK, be sure to complete setup of your management cluster\n")
-		utils.Highlight("IMPORTANT: You'll need to configure IAM permissions for the plrl-deploy-operator/stacks service account.\n")
-		utils.Highlight("This is no longer handled automatically. See the terraform example in the docs for the required IAM policy.\n")
+	utils.Highlight("Feel free to use terraform as you normally would, and leverage the gitops setup we've generated in the bootstrap/ subfolder\n")
+	return nil
+}
+
+func (p *Plural) cloudBYOK(c *cli.Context, id string) error {
+	if c.Bool("dry-run") {
+		utils.Success("Cloud BYOK dry run finished. No deployment operator was installed.\n")
 		return nil
 	}
-	utils.Highlight("Feel free to use terraform as you normally would, and leverage the gitops setup we've generated in the bootstrap/ subfolder\n")
+	if err := p.InitConsoleClient("", ""); err != nil {
+		return err
+	}
+	if err := p.ReinstallOperator(c, &id, nil, ""); err != nil {
+		return err
+	}
+	utils.Highlight("Configure IAM permissions for the plrl-deploy-operator/stacks service account.\n")
+	utils.Highlight("See the Terraform example in the docs for the required IAM policy.\n")
 	return nil
 }
 
@@ -248,6 +249,11 @@ func askAppDomain(project *manifest.ProjectManifest) error {
 		return fmt.Errorf("project manifest is required to set app domain")
 	}
 
+	if manifest.AppDomainAlreadyConfigured(project) {
+		utils.Highlight("App domain already configured, skipping...\n")
+		return nil
+	}
+
 	var domain string
 
 	switch project.Provider {
@@ -256,7 +262,7 @@ func askAppDomain(project *manifest.ProjectManifest) error {
 		if err != nil {
 			utils.Error("Failed to fetch hosted zones from AWS: %s\n", err)
 			fmt.Println("ignoring domain setup...")
-			break
+			return nil
 		}
 
 		if err := survey.AskOne(
@@ -274,12 +280,12 @@ func askAppDomain(project *manifest.ProjectManifest) error {
 		if err != nil {
 			utils.Error("Failed to fetch DNS zones from Azure: %s\n", err)
 			fmt.Println("ignoring domain setup...")
-			break
+			return nil
 		}
 
 		// Skip domain setup if no DNS zones exist in the resource group.
 		if len(dnsZones) == 0 {
-			break
+			return nil
 		}
 
 		if err := survey.AskOne(
@@ -311,8 +317,8 @@ func askAppDomain(project *manifest.ProjectManifest) error {
 
 func processAppDomain(domain string, project *manifest.ProjectManifest) error {
 	if lo.IsEmpty(domain) {
-		// No domain was provided, domain checks and setup can be skipped.
-		return nil
+		// Persist the skip so resume does not re-prompt.
+		return project.PersistAppDomain("")
 	}
 
 	if project.Provider == api.ProviderGCP {
@@ -357,9 +363,7 @@ func processAppDomain(domain string, project *manifest.ProjectManifest) error {
 		project.Context["ManagedZone"] = managedZone
 	}
 
-	// Save the domain and other changes to the project manifest.
-	project.AppDomain = domain
-	return project.Flush()
+	return project.PersistAppDomain(domain)
 }
 
 func getCluster(cd *cdpkg.Plural) (id string, err error) {

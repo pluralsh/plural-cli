@@ -9,6 +9,7 @@
 context.yaml
 workspace.yaml
 cloud-config.yaml
+plural-up-*.log
 
 # Build files and binaries
 dist/
@@ -36,4 +37,6 @@ vendor/
 
 # Agents
 .codex/
+.claude/
 AGENTS.md
+CLAUDE.md

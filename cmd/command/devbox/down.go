@@ -38,6 +38,9 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		return nil
 	}
 	purge := c.Bool("purge")
+	if c.Bool("forget") {
+		return forgetExisting(c, st)
+	}
 
 	// Checked before Console cleanup, so a refused purge leaves the setup as it was.
 	if purge && st.Mode == state.ModeK3s && k3s.UnitInstalled() {
@@ -85,8 +88,36 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		utils.Warn("Not finished: %s; run plural devbox down again later\n", pending)
 		return nil
 	}
+	if st.Mode == state.ModeExisting {
+		utils.Success("Removed the Console setup. The existing cluster is still running. Run plural devbox up to register again or plural devbox down --forget to remove local configuration and the CLI-installed operator.\n")
+		return nil
+	}
 	utils.Success("This machine is no longer a devbox device. Its cluster is still running; plural devbox down --purge deletes it, plural devbox up registers it again\n")
 	return nil
+}
+
+// Recheck under the device lock: the registration may have changed since
+// the TUI rendered its confirmation. Forget must never delete a cluster.
+func forgetExisting(c *cli.Context, st *state.State) error {
+	if c.Bool("purge") || st.Mode != state.ModeExisting || !st.Unregistered() {
+		return errors.New("--forget requires an existing cluster after devbox down, without --purge")
+	}
+	path, err := kubeconfig.Path()
+	if err != nil {
+		return err
+	}
+	if st.Kubeconfig != path {
+		return errors.New("refusing to remove a kubeconfig outside the saved devbox location")
+	}
+	if c.Bool("print-root-steps") {
+		fmt.Println("# forgetting an existing cluster runs nothing as root")
+		return nil
+	}
+	msg := "Remove local devbox configuration and any operator installed by this CLI? The existing cluster will keep running."
+	if !c.Bool("yes") && !common.Confirm(msg, "PLURAL_DEVBOX_CONFIRM_DOWN") {
+		return nil
+	}
+	return purgeLocal(c, st)
 }
 
 // removeFromConsole deletes what the state records as created by devbox in Console, saving the state after each
@@ -144,6 +175,7 @@ func (p *Plural) removeFromConsole(c *cli.Context, st *state.State, purge bool) 
 		st.Cluster = nil
 	}
 	st.Project = nil
+	st.SetupPending = false
 	return st.Save()
 }
 

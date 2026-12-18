@@ -100,7 +100,38 @@ func IsAlreadyAgentInstalled(k8sClient *kubernetes.Clientset) (bool, error) {
 	return false, nil
 }
 
+var ErrOperatorExists = errors.New("deployment operator is already installed")
+
+// AgentInstaller binds Helm to the reviewed cluster and replacement decision.
+type AgentInstaller struct {
+	Config       *action.Configuration
+	AllowUpgrade bool
+}
+
 func InstallAgent(consoleURL, token, namespace, version, helmChartLoc, clusterID string, values map[string]interface{}) error {
+	return AgentInstaller{AllowUpgrade: true}.Install(consoleURL, token, namespace, version, helmChartLoc, clusterID, values)
+}
+
+func (i AgentInstaller) Install(consoleURL, token, namespace, version, helmChartLoc, clusterID string, values map[string]interface{}) error {
+	config := i.Config
+	if config == nil {
+		var err error
+		config, err = helm.GetActionConfig(namespace)
+		if err != nil {
+			return err
+		}
+	}
+	// A release can exist even if no operator deployment was found.
+	histClient := action.NewHistory(config)
+	histClient.Max = 5
+	_, err := histClient.Run(ReleaseName)
+	if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
+		return err
+	}
+	upgrade := err == nil
+	if upgrade && !i.AllowUpgrade {
+		return ErrOperatorExists
+	}
 	vals := algorithms.Merge(map[string]interface{}{
 		"secrets":    map[string]string{"deployToken": token},
 		"consoleUrl": consoleURL,
@@ -110,17 +141,12 @@ func InstallAgent(consoleURL, token, namespace, version, helmChartLoc, clusterID
 		vals["clusterId"] = clusterID
 	}
 
-	config, err := helm.GetActionConfig(namespace)
-	if err != nil {
-		return err
-	}
-
 	install := action.NewInstall(config)
 	install.Version = version
 
 	var chart *chart.Chart
 	if helmChartLoc != "" {
-		fmt.Println("using custom Helm chart: ", helmChartLoc)
+		utils.Highlight("Using custom Helm chart %s\n", helmChartLoc)
 		chart, err = getCustomAgentChart(install, helmChartLoc)
 		if err != nil {
 			return err
@@ -135,13 +161,13 @@ func InstallAgent(consoleURL, token, namespace, version, helmChartLoc, clusterID
 			}(workingDir)
 		}
 		if err != nil {
-			fmt.Printf("using default repo as vendored agent chart could not be fetched, got error: %s\n", err)
+			utils.Warn("Using the default repo because the vendored agent chart could not be fetched. %s\n", err)
 			chart, err = getRepositoryAgentChart(install)
 			if err != nil {
 				return err
 			}
 		} else {
-			fmt.Println("using vendored agent chart")
+			utils.Highlight("Using vendored agent chart\n")
 			chart, err = loader.Load(chartPath)
 			if err != nil {
 				return err
@@ -149,18 +175,14 @@ func InstallAgent(consoleURL, token, namespace, version, helmChartLoc, clusterID
 		}
 	}
 
-	histClient := action.NewHistory(config)
-	histClient.Max = 5
-	_, err = histClient.Run(ReleaseName)
-
-	if errors.Is(err, driver.ErrReleaseNotFound) {
-		return installAgent(config, chart, namespace, vals)
+	if upgrade {
+		return upgradeAgent(config, chart, namespace, vals)
 	}
-	return upgradeAgent(config, chart, namespace, vals)
+	return installAgent(config, chart, namespace, vals)
 }
 
 func installAgent(config *action.Configuration, chart *chart.Chart, namespace string, values map[string]interface{}) error {
-	fmt.Println("installing deployment operator...")
+	utils.Highlight("Installing deployment operator...\n")
 	instClient := action.NewInstall(config)
 	instClient.Namespace = namespace
 	instClient.ReleaseName = ReleaseName
@@ -174,7 +196,7 @@ func upgradeAgent(config *action.Configuration, chart *chart.Chart, namespace st
 		return err
 	}
 
-	fmt.Println("upgrading deployment operator...")
+	utils.Highlight("Upgrading deployment operator...\n")
 	client := action.NewUpgrade(config)
 	client.Namespace = namespace
 	client.Timeout = time.Minute * 5
@@ -190,7 +212,7 @@ func syncCRDs(config *action.Configuration, chart *chart.Chart) error {
 		return nil
 	}
 
-	fmt.Printf("syncing %d deployment operator CRDs...\n", len(crds))
+	utils.Highlight("Syncing %d deployment operator CRDs...\n", len(crds))
 	applied := kube.ResourceList{}
 	for _, crd := range crds {
 		resources, err := config.KubeClient.Build(bytes.NewBuffer(crd.File.Data), false)

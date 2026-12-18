@@ -112,7 +112,7 @@ func (p *Plural) HandleInitWithProject(c *cli.Context) (project *manifest.Projec
 	}
 
 	if utils.Exists("./workspace.yaml") {
-		return p.ensureWorkspace()
+		return p.ensureWorkspace(dryRun)
 	}
 
 	if err := common.HandleLogin(c); err != nil {
@@ -164,21 +164,21 @@ func (p *Plural) HandleInitWithProject(c *cli.Context) (project *manifest.Projec
 	return project, nil
 }
 
-func (p *Plural) ensureWorkspace() (*manifest.ProjectManifest, error) {
+func (p *Plural) ensureWorkspace(dryRun bool) (*manifest.ProjectManifest, error) {
 	utils.Highlight("Found workspace.yaml, skipping init as this repo has already been initialized\n")
-	utils.Highlight("Checking domain...\n")
 	proj, err := manifest.FetchProject()
 	if err != nil {
 		return nil, err
 	}
 
-	if proj.Network != nil && proj.Network.PluralDns {
+	if !dryRun && proj.Network != nil && proj.Network.PluralDns {
+		utils.Highlight("Checking domain...\n")
 		if err := p.CreateDomain(proj.Network.Subdomain); err != nil {
 			return nil, err
 		}
+		utils.Highlight("Domain OK\n")
 	}
 
-	utils.Highlight("Domain OK \n")
 	branch, err := gitutils.CurrentBranch()
 	if err != nil {
 		return nil, err
@@ -213,7 +213,11 @@ func (p *Plural) DoInstallOperator(url, token, values, chart_loc, clusterId stri
 		return nil
 	}
 
-	err = p.CreateNamespace(console.OperatorNamespace, false)
+	return p.installOperator(console.AgentInstaller{AllowUpgrade: true}, url, token, values, chart_loc, clusterId)
+}
+
+func (p *Plural) installOperator(installer console.AgentInstaller, url, token, values, chart_loc, clusterId string) error {
+	err := p.CreateNamespace(console.OperatorNamespace, false)
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
@@ -258,7 +262,7 @@ func (p *Plural) DoInstallOperator(url, token, values, chart_loc, clusterId stri
 		}
 	}
 	vals = algorithms.Merge(vals, globalVals)
-	err = console.InstallAgent(url, token, console.OperatorNamespace, version, chart_loc, clusterId, vals)
+	err = installer.Install(url, token, console.OperatorNamespace, version, chart_loc, clusterId, vals)
 	if err == nil {
 		utils.Success("Deployment operator installed successfully\n")
 	}
@@ -266,21 +270,32 @@ func (p *Plural) DoInstallOperator(url, token, values, chart_loc, clusterId stri
 }
 
 func (p *Plural) ReinstallOperator(c *cli.Context, id, handle *string, chart_loc string) error {
-	deployToken, err := p.ConsoleClient.GetDeployToken(id, handle)
+	url, deployToken, clusterId, err := p.operatorCredentials(id, handle)
 	if err != nil {
 		return err
+	}
+	return p.DoInstallOperator(url, deployToken, c.String("values"), chart_loc, clusterId)
+}
+
+func (p *Plural) operatorCredentials(id, handle *string) (string, string, string, error) {
+	deployToken, err := p.ConsoleClient.GetDeployToken(id, handle)
+	if err != nil {
+		return "", "", "", err
+	}
+	if strings.TrimSpace(deployToken) == "" {
+		return "", "", "", fmt.Errorf("the Console returned an empty deployment token")
 	}
 
 	url := p.ConsoleClient.ExtUrl()
 	clusterId := lo.FromPtr(id)
-	if cluster, err := p.ConsoleClient.GetCluster(id, handle); err == nil {
+	if cluster, err := p.ConsoleClient.GetCluster(id, handle); err == nil && cluster != nil {
 		clusterId = cluster.ID
 		if agentUrl, err := p.ConsoleClient.AgentUrl(cluster.ID); err == nil {
 			url = agentUrl
 		}
 	}
 
-	return p.DoInstallOperator(url, deployToken, c.String("values"), chart_loc, clusterId)
+	return url, deployToken, clusterId, nil
 }
 
 func (p *Plural) fetchClusterForAgentHelmValues(

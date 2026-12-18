@@ -13,6 +13,7 @@ import (
 const (
 	GitAttributesFile = ".gitattributes"
 	GitIgnoreFile     = ".gitignore"
+	UpLogPattern      = "plural-up-*.log"
 )
 
 const Gitattributes = `context.yaml filter=plural-crypt diff=plural-crypt
@@ -43,7 +44,7 @@ const Gitignore = `/**/.terraform
 .vscode
 context.yaml*
 temp
-`
+` + UpLogPattern + "\n"
 
 func EnsureGitIgnore() error {
 	if utils.Exists(GitIgnoreFile) {

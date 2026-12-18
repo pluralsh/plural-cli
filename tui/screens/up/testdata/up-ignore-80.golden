@@ -1,0 +1,24 @@
+  Plural  Up                                                  Preflight checks
+  ────────────────────────────────────────────────────────────────────────────
+
+  ╭─ › Preflight checks ─────────────────────────────────────────────────────╮
+  │ Mode  Self-hosted                                                        │
+  │       plural up                                                          │
+  │                                                                          │
+  │ Check permissions now and cloud quotas before deployment?                │
+  │ Ignore warns on permissions and skips quota checks.                      │
+  │ Credentials and Git are still required. BYOK has no cloud quotas.        │
+  │                                                                          │
+  │ › [x] r   Run checks  require permissions and quotas (default)           │
+  │   [ ] i   Ignore      skip quota checks (--ignore-preflights)            │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+  ↑/↓ · enter · esc back · ctrl+g home · ctrl+c quit

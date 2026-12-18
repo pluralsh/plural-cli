@@ -1,6 +1,8 @@
 package up
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +31,17 @@ func (f roundTripper) client() *http.Client {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestConsoleProgressUsesCommandOutput(t *testing.T) {
+	var out bytes.Buffer
+	SetCommandOutput(&out, &out)
+	t.Cleanup(func() { SetCommandOutput(nil, nil) })
+	assert.NoError(t, retrier("Checking DNS\n", "Ready\n", func(context.Context) error { return nil }))
+	client := roundTripper(func(int) (int, error) { return http.StatusOK, nil }).client()
+	assert.NoError(t, pingWith(client, "https://console.example.com", time.Second, time.Second, time.Millisecond))
+	assert.Contains(t, out.String(), "Checking DNS")
+	assert.Contains(t, out.String(), "Pinging https://console.example.com")
+}
 
 func TestPing(t *testing.T) {
 	const (

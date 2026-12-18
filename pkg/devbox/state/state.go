@@ -55,6 +55,8 @@ type State struct {
 	// AgentInstalled is set once this setup installed the deployment operator, so up tells its own operator from
 	// one another Console registration put on the cluster.
 	AgentInstalled bool `json:"agentInstalled,omitempty"`
+	// SetupPending remains set if up stops during operator installation or the runner wait.
+	SetupPending bool `json:"setupPending,omitempty"`
 	// Charts is the chart repository and chart versions up or runner add last used, which later ones reuse.
 	Charts *Charts `json:"charts,omitempty"`
 
@@ -179,6 +181,12 @@ func (s *State) SaveTo(path string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// Unregistered reports whether down has finished removing the Console setup.
+// The pinned cluster and CLI-installed operator can still be present.
+func (s *State) Unregistered() bool {
+	return s.Project == nil && s.Cluster == nil && s.Substrate == nil && len(s.Runners) == 0 && len(s.PendingRunners) == 0 && !s.SetupPending
 }
 
 // Runner returns the named runner, or nil.

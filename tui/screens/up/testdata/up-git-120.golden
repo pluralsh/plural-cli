@@ -1,0 +1,30 @@
+  Plural  Up                                                                                     step · git repository
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ╭─ › Git repository ───────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ You chose to continue despite failed permission checks.                                                          │
+  │ Deployment may fail until you resolve the warning.                                                               │
+  │ Warning: AWS credentials: failed                                                                                 │
+  │                                                                                                                  │
+  │ You're attempting to setup plural outside a git repository. Would you like us to set one up for you here?        │
+  │ Choose Yes to connect a Git provider and create a repository.                                                    │
+  │                                                                                                                  │
+  │ › [x] y   Yes   create a git repo here (default)                                                                 │
+  │   [ ] n   No    cancel — clone a repo first                                                                      │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+  ↑/↓ · y/n · enter · esc back · ctrl+g home · ctrl+c quit

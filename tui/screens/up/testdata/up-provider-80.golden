@@ -1,0 +1,24 @@
+  Plural  Up                                                    Cloud provider
+  ────────────────────────────────────────────────────────────────────────────
+
+  ╭─ › Cloud provider ───────────────────────────────────────────────────────╮
+  │ Mode         Self-hosted                                                 │
+  │ Preflights   run (default)                                               │
+  │              plural up                                                   │
+  │                                                                          │
+  │ Choose a cloud provider or use an existing Kubernetes cluster.           │
+  │ Cloud providers require credentials before setup.                        │
+  │                                                                          │
+  │ › 1  a   AWS     Amazon Web Services                                     │
+  │   2  z   Azure   Microsoft Azure                                         │
+  │   3  g   GCP     Google Cloud Platform                                   │
+  │   4  b   BYOK    bring your own Kubernetes cluster                       │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+  ↑/↓ · enter · esc back · ctrl+g home · ctrl+c quit
