@@ -53,7 +53,7 @@ func (m Model) renderGroups(width int) string {
 	var body []string
 	if m.helpOpen {
 		body = []string{
-			m.theme.Body.Render("1–8 / letter opens an area"),
+			m.theme.Body.Render("1–9 / letter opens an area"),
 			m.theme.Muted.Render("↑/↓ move · enter confirm · esc close help"),
 			m.theme.Muted.Render("ctrl+g home · ctrl+c quit"),
 			"",
@@ -75,7 +75,6 @@ func (m Model) renderGroups(width int) string {
 			line = ansi.Truncate(line, innerWidth, "…")
 			body = append(body, line)
 		}
-		body = append(body, "", m.theme.Muted.Render("Setup · Agents · Develop — later"))
 	}
 
 	rows := make([]string, 0, len(body)+2)
@@ -86,7 +85,7 @@ func (m Model) renderGroups(width int) string {
 	}
 	rows = append(rows, bottom)
 
-	help := m.theme.Muted.Render(ansi.Truncate("1–8 open · letter shortcut · ↑/↓ · enter · ctrl+c quit", max(1, width-2), "…"))
+	help := m.theme.Muted.Render(ansi.Truncate("1–9 open · letter shortcut · ↑/↓ · enter · ctrl+c quit", max(1, width-2), "…"))
 	if m.helpOpen {
 		help = m.theme.Muted.Render(ansi.Truncate("any key closes help · ctrl+c quit", max(1, width-2), "…"))
 	}

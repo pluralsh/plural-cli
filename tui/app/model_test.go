@@ -55,7 +55,7 @@ func TestModelHandlesResizeAndQuit(t *testing.T) {
 
 func TestHomeShortcutOnEveryRoute(t *testing.T) {
 	routes := []navigation.Route{
-		navigation.Up, navigation.Down, navigation.Edge, navigation.Access, navigation.Diagnostics,
+		navigation.Up, navigation.Down, navigation.Edge, navigation.Devboxes, navigation.Access, navigation.Diagnostics,
 		navigation.Deployments, navigation.Services, navigation.Clusters, navigation.Repositories,
 		navigation.Pipelines, navigation.Notifications, navigation.Providers, navigation.Stacks,
 		navigation.PullRequests, navigation.AI, navigation.Agents, navigation.Workbenches,

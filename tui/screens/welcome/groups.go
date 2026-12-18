@@ -12,6 +12,7 @@ const (
 	groupDiagnose
 	groupAI
 	groupEdge
+	groupDevboxes
 	groupHelp
 )
 
@@ -33,6 +34,7 @@ func welcomeGroups() []group {
 		{id: groupDiagnose, number: "5", shortcut: "g", title: "Diagnose", blurb: "local context · checks", route: navigation.Diagnostics},
 		{id: groupAI, number: "6", shortcut: "i", title: "AI", blurb: "chat · agents · workbenches", route: navigation.AI},
 		{id: groupEdge, number: "7", shortcut: "e", title: "Edge", blurb: "image · flash · bootstrap · download", route: navigation.Edge},
-		{id: groupHelp, number: "8", shortcut: "?", title: "Help", blurb: "shortcuts · about"},
+		{id: groupDevboxes, number: "8", shortcut: "b", title: "Devboxes", blurb: "device · runners · project defaults", route: navigation.Devboxes},
+		{id: groupHelp, number: "9", shortcut: "?", title: "Help", blurb: "shortcuts · about"},
 	}
 }
