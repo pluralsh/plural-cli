@@ -120,11 +120,12 @@ func Run(ctx context.Context, client kubernetes.Interface, opts Options) (*Repor
 	if node == nil {
 		return r, nil
 	}
-	if opts.SkipWSLProbe && node.WSL {
+	switch {
+	case opts.SkipWSLProbe && node.WSL:
 		r.add("host probe", Warn, "skipped: the WSL virtual disk does not show Windows drive free space", "")
-	} else if opts.SkipProbe {
+	case opts.SkipProbe:
 		r.add("host probe", Warn, "skipped: /dev/kvm, sysctls and free disk weren't checked", "")
-	} else {
+	default:
 		out, err := RunProbe(ctx, client, node.Name)
 		if err != nil {
 			r.add("host probe", Fail, err.Error(), probeFix(err))

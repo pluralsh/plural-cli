@@ -62,7 +62,7 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 
 	ctx, cancel := signalContext()
 	defer cancel()
-	kube, _, err := clients(st.Kubeconfig)
+	kube, dyn, err := clients(st.Kubeconfig)
 	if err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func (p *Plural) handleRunnerAdd(c *cli.Context) error {
 	if err := confirmWSLDiskBudget(c, st, report.Node, runner); err != nil {
 		return err
 	}
-	record, err := b.EnsureRunner(st.Cluster, *runner, st.Charts.RunnerVersion, report.Node.WSL)
+	record, err := b.EnsureRunner(ctx, dyn, st.Cluster, *runner, st.Charts.RunnerVersion, report.Node.WSL)
 	if err != nil {
 		return err
 	}

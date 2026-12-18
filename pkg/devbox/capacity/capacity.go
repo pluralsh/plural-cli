@@ -31,11 +31,11 @@ const (
 	microVMBaseOverhead  = 4 * mib
 	microVMOverheadPerGi = 72 * mib
 
-	// These match the operator's disk sizing too: it keeps diskReservePercent of the worker's disk for the image
+	// These match the operator's disk sizing too: it keeps DiskReservePercent of the worker's disk for the image
 	// cache and snapshot staging, and budgets each instance slot its home plus memory-sized snapshots, its own and
-	// suspendedSnapshots more of suspended instances still on the node.
-	diskReservePercent = 20
-	suspendedSnapshots = 1
+	// SuspendedSnapshotsPerInstance more of suspended instances still on the node.
+	DiskReservePercent            = 20
+	SuspendedSnapshotsPerInstance = 1
 )
 
 type Input struct {
@@ -113,7 +113,7 @@ func Size(in Input) (*Plan, error) {
 	fits := min(freeMemory/perInstance, freeCPU/instanceCPU)
 	var diskSize resource.Quantity
 	if in.ProposeDiskBudget || in.DiskBudget != nil {
-		const usablePercent = 100 - diskReservePercent
+		const usablePercent = 100 - DiskReservePercent
 		slot, err := slotDisk(disk, instanceMemory, in.MicroVM)
 		if err != nil {
 			return nil, err
@@ -137,7 +137,7 @@ func Size(in Input) (*Plan, error) {
 		usable := budget/100*usablePercent + budget%100*usablePercent/100
 		if usable < slot {
 			return nil, fmt.Errorf("not enough disk for a devbox of %s disk and %s memory: it needs %s (its home, snapshots%s), and %s of the %s disk budget is usable after the %d%% kept for images and staging",
-				disk.String(), bytes(instanceMemory), bytes(slot), lo(in.MicroVM, " and Docker's disk image", ""), bytes(max(usable, 0)), diskSize.String(), diskReservePercent)
+				disk.String(), bytes(instanceMemory), bytes(slot), lo(in.MicroVM, " and Docker's disk image", ""), bytes(max(usable, 0)), diskSize.String(), DiskReservePercent)
 		}
 		fits = min(fits, usable/slot)
 	}
@@ -166,11 +166,11 @@ func footprint(memory int64, microVM bool) int64 {
 }
 
 // slotDisk is the node disk one instance slot takes: the home (a durable dir on the node), its own snapshot and
-// suspendedSnapshots more, memory-sized, and in a microVM Docker's disk image. The operator sizes that image to the
+// SuspendedSnapshotsPerInstance more, memory-sized, and in a microVM Docker's disk image. The operator sizes that image to the
 // home's size in whole GiB, and until Substrate archives it sparsely, each suspended instance's snapshot holds it
 // in full again.
 func slotDisk(disk resource.Quantity, memory int64, microVM bool) (int64, error) {
-	const snapshots = int64(1 + suspendedSnapshots)
+	const snapshots = int64(1 + SuspendedSnapshotsPerInstance)
 	if memory > math.MaxInt64/snapshots || disk.Cmp(*resource.NewQuantity(math.MaxInt64-memory*snapshots, resource.BinarySI)) > 0 {
 		return 0, fmt.Errorf("disk requirements for a devbox are too large")
 	}
