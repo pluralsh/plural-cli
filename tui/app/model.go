@@ -27,6 +27,7 @@ import (
 	aiscreen "github.com/pluralsh/plural-cli/tui/screens/ai"
 	clustersscreen "github.com/pluralsh/plural-cli/tui/screens/clusters"
 	deploymentsscreen "github.com/pluralsh/plural-cli/tui/screens/deployments"
+	devboxscreen "github.com/pluralsh/plural-cli/tui/screens/devboxes"
 	diagnosticsscreen "github.com/pluralsh/plural-cli/tui/screens/diagnostics"
 	downscreen "github.com/pluralsh/plural-cli/tui/screens/down"
 	edgescreen "github.com/pluralsh/plural-cli/tui/screens/edge"
@@ -88,6 +89,7 @@ type Model struct {
 	workbenches   workbenchesscreen.Model
 	up            upscreen.Model
 	down          downscreen.Model
+	devboxes      devboxscreen.Model
 	edge          edgescreen.Model
 	route         navigation.Route
 }
@@ -113,6 +115,7 @@ func New(ctx context.Context, t theme.Theme, dependencies Dependencies) Model {
 		workbenches:   workbenchesscreen.New(ctx, dependencies.Workbenches, t),
 		up:            upscreen.New(ctx, t, dependencies.Access),
 		down:          downscreen.New(ctx, t),
+		devboxes:      devboxscreen.New(ctx, t),
 		edge:          edgescreen.New(ctx, dependencies.Edge, t),
 		route:         navigation.Welcome,
 		home:          key.NewBinding(key.WithKeys("ctrl+g"), key.WithHelp("ctrl+g", "home")),
@@ -137,6 +140,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.goHome()
 		}
 		if key.Matches(msg, m.quit) {
+			if m.route == navigation.Devboxes && m.devboxes.Busy() {
+				return m.updateActive(msg)
+			}
 			if m.route == navigation.Access && m.access.HasCancellableOperation() {
 				var cmd tea.Cmd
 				m.access, cmd = m.access.Update(msg)
@@ -157,6 +163,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // cannot be cancelled on screen until their final messages have arrived.
 func (m Model) canGoHome() bool {
 	switch m.route {
+	case navigation.Devboxes:
+		return !m.devboxes.Busy()
 	case navigation.Up:
 		return m.up.CanGoHome()
 	case navigation.Down:
@@ -199,6 +207,9 @@ func (m Model) goHome() (tea.Model, tea.Cmd) {
 func (m Model) navigateTo(route navigation.Route) (Model, tea.Cmd) {
 	m.route = route
 	switch route {
+	case navigation.Devboxes:
+		m.devboxes.Init(m.width, m.height)
+		return m, nil
 	case navigation.Access:
 		m.access, _ = m.access.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 		return m, m.access.Init()
@@ -247,6 +258,8 @@ func (m Model) navigateTo(route navigation.Route) (Model, tea.Cmd) {
 func (m Model) updateActive(msg tea.Msg) (Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch m.route {
+	case navigation.Devboxes:
+		m.devboxes, cmd = m.devboxes.Update(msg)
 	case navigation.Access:
 		m.access, cmd = m.access.Update(msg)
 	case navigation.Diagnostics:

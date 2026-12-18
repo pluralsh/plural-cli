@@ -47,6 +47,7 @@ require (
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/chartmuseum/helm-push v0.11.1
 	github.com/cli/browser v1.3.0
+	github.com/creack/pty v1.1.18
 	github.com/evanphx/json-patch v5.9.11+incompatible
 	github.com/fatih/color v1.19.0
 	github.com/go-git/go-git/v5 v5.19.2
@@ -57,6 +58,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gqlgo/gqlgenc v0.38.2
 	github.com/hashicorp/go-bexpr v0.1.16
+	github.com/hinshun/vt10x v0.0.0-20220119200601-820417d04eec
 	github.com/json-iterator/go v1.1.12
 	github.com/klauspost/compress v1.20.2
 	github.com/ktrysmt/go-bitbucket v0.10.0

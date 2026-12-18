@@ -463,3 +463,13 @@ func normalizeView(view string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+func TestDevboxesShortcuts(t *testing.T) {
+	for _, key := range "8b" {
+		m := New(t.Context(), nil, theme.New(colorprofile.ASCII))
+		_, cmd := m.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
+		if cmd == nil || cmd().(navigation.NavigateMsg).Route != navigation.Devboxes {
+			t.Fatalf("missing %c shortcut", key)
+		}
+	}
+}
