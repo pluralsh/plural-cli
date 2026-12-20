@@ -9,6 +9,12 @@ import (
 )
 
 func SaveClusterKubeconfig(cluster *gqlclient.ClusterFragment, token string) error {
+	return SaveClusterKubeconfigAs(cluster, token, cluster.Name)
+}
+
+// SaveClusterKubeconfigAs writes a kubeconfig cluster, user and context named name, reaching cluster through KAS with token,
+// and makes it the current context.
+func SaveClusterKubeconfigAs(cluster *gqlclient.ClusterFragment, token, name string) error {
 	configAccess := clientcmd.NewDefaultPathOptions()
 	config, err := configAccess.GetStartingConfig()
 	if err != nil {
@@ -24,29 +30,29 @@ func SaveClusterKubeconfig(cluster *gqlclient.ClusterFragment, token string) err
 	if config.Clusters == nil {
 		config.Clusters = make(map[string]*clientcmdapi.Cluster)
 	}
-	config.Clusters[cluster.Name] = configCluster
+	config.Clusters[name] = configCluster
 
 	configAuthInfo := clientcmdapi.NewAuthInfo()
 	configAuthInfo.Token = fmt.Sprintf("plrl:%s:%s", cluster.ID, token)
 	if config.AuthInfos == nil {
 		config.AuthInfos = make(map[string]*clientcmdapi.AuthInfo)
 	}
-	config.AuthInfos[cluster.Name] = configAuthInfo
+	config.AuthInfos[name] = configAuthInfo
 
 	configContext := clientcmdapi.NewContext()
-	configContext.Cluster = cluster.Name
-	configContext.AuthInfo = cluster.Name
+	configContext.Cluster = name
+	configContext.AuthInfo = name
 	if config.Contexts == nil {
 		config.Contexts = make(map[string]*clientcmdapi.Context)
 	}
-	config.Contexts[cluster.Name] = configContext
+	config.Contexts[name] = configContext
 
-	config.CurrentContext = cluster.Name
+	config.CurrentContext = name
 
 	if err := clientcmd.ModifyConfig(configAccess, *config, true); err != nil {
 		return err
 	}
 
-	fmt.Printf("set your kubectl context to %s\n", cluster.Name)
+	fmt.Printf("set your kubectl context to %s\n", name)
 	return nil
 }
