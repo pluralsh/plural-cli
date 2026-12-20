@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/AlecAivazis/survey/v2"
 	gqlclient "github.com/pluralsh/console/go/client"
@@ -85,6 +86,10 @@ func (p *Plural) cdClusterCommands() []cli.Command {
 			Action:    common.LatestVersion(p.handleGetClusterCredentials),
 			Usage:     "updates kubeconfig file with appropriate credentials to point to specified cluster",
 			ArgsUsage: "@{cluster-handle}",
+			Flags: []cli.Flag{
+				cli.StringFlag{Name: "temp", Usage: "use a temporary credential's jwt, fetched from the console, instead of your own. Pass - to read it from stdin, which keeps it out of your shell history"},
+				cli.StringFlag{Name: "temp-file", Usage: "read a temporary credential's jwt from this file"},
+			},
 		},
 		{
 			Name:      "create",
@@ -318,7 +323,48 @@ func (p *Plural) handleGetClusterCredentials(c *cli.Context) error {
 		return fmt.Errorf("cluster is nil")
 	}
 
+	if c.IsSet("temp") || c.IsSet("temp-file") {
+		return saveTempKubeconfig(c, cluster)
+	}
+
 	return cd.SaveClusterKubeconfig(cluster, p.ConsoleClient.Token())
+}
+
+// saveTempKubeconfig writes a context of its own for a temporary credential, so the cluster's normal one is left as is,
+// and says how to get back to the context in use before once the credential expires.
+func saveTempKubeconfig(c *cli.Context, cluster *gqlclient.ClusterFragment) error {
+	var token string
+	var err error
+	switch {
+	case c.IsSet("temp-file"):
+		token, err = cd.ReadTempTokenFile(c.String("temp-file"))
+	default:
+		if c.String("temp") != "-" {
+			fmt.Fprintln(os.Stderr, "warning: passing a credential as an argument can leave it in your shell history, use --temp - to read it from stdin")
+		}
+		token, err = cd.ReadTempToken(c.String("temp"), os.Stdin)
+	}
+	if err != nil {
+		return err
+	}
+
+	cred, err := cd.ParseTempCredential(token, cluster.ID, time.Now())
+	if err != nil {
+		return err
+	}
+
+	previous, err := cd.SaveTempClusterKubeconfig(cluster, cred.Token)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("this temporary credential expires at %s\n", cred.ExpiresAt.Local().Format(time.RFC1123))
+	if previous != "" && previous != cluster.Name+cd.TempContextSuffix {
+		fmt.Printf("switch back with `kubectl config use-context %s`\n", previous)
+	} else {
+		fmt.Printf("set up your own credentials for this cluster with `plural cd clusters kubeconfig @%s`\n", lo.FromPtr(cluster.Handle))
+	}
+	return nil
 }
 
 func (p *Plural) handleCreateCluster(c *cli.Context) error {
