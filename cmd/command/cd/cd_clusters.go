@@ -330,8 +330,8 @@ func (p *Plural) handleGetClusterCredentials(c *cli.Context) error {
 	return cd.SaveClusterKubeconfig(cluster, p.ConsoleClient.Token())
 }
 
-// saveTempKubeconfig writes a context of its own for a temporary credential, so the cluster's normal one is left as is
-// and is back in use with a plain `kubectl config use-context` once the credential expires.
+// saveTempKubeconfig writes a context of its own for a temporary credential, so the cluster's normal one is left as is,
+// and says how to get back to the context in use before once the credential expires.
 func saveTempKubeconfig(c *cli.Context, cluster *gqlclient.ClusterFragment) error {
 	var token string
 	var err error
@@ -353,10 +353,17 @@ func saveTempKubeconfig(c *cli.Context, cluster *gqlclient.ClusterFragment) erro
 		return err
 	}
 
-	if err := cd.SaveClusterKubeconfigAs(cluster, cred.Token, cluster.Name+cd.TempContextSuffix); err != nil {
+	previous, err := cd.SaveTempClusterKubeconfig(cluster, cred.Token)
+	if err != nil {
 		return err
 	}
-	fmt.Printf("this temporary credential expires at %s, switch back with `kubectl config use-context %s`\n", cred.ExpiresAt.Local().Format(time.RFC1123), cluster.Name)
+
+	fmt.Printf("this temporary credential expires at %s\n", cred.ExpiresAt.Local().Format(time.RFC1123))
+	if previous != "" && previous != cluster.Name+cd.TempContextSuffix {
+		fmt.Printf("switch back with `kubectl config use-context %s`\n", previous)
+	} else {
+		fmt.Printf("set up your own credentials for this cluster with `plural cd clusters kubeconfig @%s`\n", lo.FromPtr(cluster.Handle))
+	}
 	return nil
 }
 
