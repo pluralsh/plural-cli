@@ -112,7 +112,11 @@ func (p *Plural) handleUp(c *cli.Context) error {
 	}
 
 	utils.Success("Device %s is registered in project %s on %s\n", handle, projectName, st.ConsoleURL)
-	return waitForRunners(ctx, c, st, dev)
+	if err := waitForRunners(ctx, c, st, dev); err != nil {
+		return err
+	}
+	st.SetupPending = false
+	return st.Save()
 }
 
 // pickProject asks which of the projects the service catalog set up for devices this one joins.
@@ -262,6 +266,7 @@ func registerDevice(ctx context.Context, b *bootstrap.Bootstrapper, st *state.St
 		return err
 	}
 	st.Cluster = cluster
+	st.SetupPending = true
 	recordDefaultRunner(st, runner, wsl)
 	if err := st.Save(); err != nil {
 		return err

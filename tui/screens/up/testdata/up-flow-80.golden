@@ -1,0 +1,24 @@
+  Plural  Up                                                        Setup mode
+  ────────────────────────────────────────────────────────────────────────────
+
+  ╭─ › Setup mode ───────────────────────────────────────────────────────────╮
+  │ Sets up your repository and an initial management cluster.               │
+  │ All modes start with Plural sign-in. Cloud also needs a Console.         │
+  │                                                                          │
+  │ › 1  s   Self-hosted     provision a management cluster                  │
+  │   2  c   Plural Cloud    select a Console, then a provider (--cloud)     │
+  │   3  d   Dry-run         generate repo only (--dry-run) · no deploy      │
+  │   4  x   Cloud · dry-run  generate only (--cloud --dry-run)              │
+  │                                                                          │
+  │ Bootstrap   pluralsh/bootstrap @ main                                    │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+  ↑/↓ · enter · b branch/tag · esc welcome · ctrl+g home · ctrl+c quit

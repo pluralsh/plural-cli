@@ -1,0 +1,30 @@
+  Plural  Up                                                                                                       aws
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ╭─ › Plan ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ✓ Review your workspace settings                                                                                 │
+  │                                                                                                                  │
+  │ Mode         Self-hosted                                                                                         │
+  │ Preflights   ignored (--ignore-preflights)                                                                       │
+  │ Bootstrap    main                                                                                                │
+  │ Provider     AWS (aws)                                                                                           │
+  │ Credentials  fake credentials ok · account 123456789012                                                          │
+  │ Cluster name  demo                                                                                               │
+  │ Region       us-east-2                                                                                           │
+  │ Git          already inside a work tree                                                                          │
+  │ App domain   (skipped)                                                                                           │
+  │                                                                                                                  │
+  │ Equivalent CLI                                                                                                   │
+  │   plural up --ignore-preflights                                                                                  │
+  │                                                                                                                  │
+  │ Press Enter to download bootstrap and generate files without deploying.                                          │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+  enter generate · b branch/tag · esc back · ctrl+g home · ctrl+c quit

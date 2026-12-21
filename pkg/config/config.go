@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/oleiade/reflections"
 	"golang.org/x/text/cases"
@@ -22,7 +23,7 @@ func init() {
 	ProfileFile = ""
 }
 
-var config *Config
+var config atomic.Pointer[Config]
 
 var ProfileFile string
 
@@ -48,8 +49,23 @@ type VersionedConfig struct {
 	Spec       *Config   `yaml:"spec"`
 }
 
+// ProfileName exposes non-secret profile metadata to application services.
+func (c *Config) ProfileName() string {
+	if c.metadata == nil {
+		return ""
+	}
+	return c.metadata.Name
+}
+
 func SetConfig(conf *Config) {
-	config = conf
+	config.Store(conf)
+}
+
+// Use temporarily activates a profile for legacy clients that call Read.
+// The caller restores the previous profile when it leaves the command.
+func Use(conf Config) func() {
+	previous := config.Swap(&conf)
+	return func() { config.CompareAndSwap(&conf, previous) }
 }
 
 func configFile() string {
@@ -67,8 +83,8 @@ func Exists() bool {
 }
 
 func Read() Config {
-	if config != nil {
-		return *config
+	if current := config.Load(); current != nil {
+		return *current
 	}
 
 	return Import(configFile())
@@ -199,7 +215,12 @@ func (c *Config) Save(filename string) error {
 		return err
 	}
 
-	return os.WriteFile(f, io, 0644)
+	if err := os.WriteFile(f, io, 0600); err != nil {
+		return err
+	}
+	// WriteFile preserves permissions on an existing file. Enforce the
+	// credential fallback contract when upgrading legacy 0644 profiles.
+	return os.Chmod(f, 0600)
 }
 
 func (c *Config) Flush() error {

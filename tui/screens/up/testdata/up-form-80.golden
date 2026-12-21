@@ -1,0 +1,24 @@
+  Plural  Up                                              Provider setup · AWS
+  ────────────────────────────────────────────────────────────────────────────
+
+  ╭─ › Provider setup ───────────────────────────────────────────────────────╮
+  │ Provider  AWS                                                            │
+  │           fake credentials ok · account 123456789012                     │
+  │                                                                          │
+  │ › Cluster name                                                           │
+  │   › demo                                                                 │
+  │   Region  us-east-2                                                      │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+  ↑/↓ · enter next/done · esc providers · ctrl+g home · ctrl+c quit

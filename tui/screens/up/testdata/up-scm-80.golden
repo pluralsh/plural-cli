@@ -1,0 +1,24 @@
+  Plural  Up                                               step · scm provider
+  ────────────────────────────────────────────────────────────────────────────
+
+  ╭─ › SCM provider ─────────────────────────────────────────────────────────╮
+  │ Select a Git provider for your repository.                               │
+  │ Choose where to host the new repository.                                 │
+  │                                                                          │
+  │ › 1  g   GitHub      authenticate · create repo · clone                  │
+  │   2  l   GitLab      authenticate · create repo · clone                  │
+  │   3  b   Bitbucket   authenticate · create repo · clone                  │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+  ↑/↓ · 1–3 / letter · enter · esc git · ctrl+g home · ctrl+c quit

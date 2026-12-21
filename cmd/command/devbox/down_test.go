@@ -1,15 +1,19 @@
 package devbox
 
 import (
+	"flag"
 	"io"
+	"os"
 	"testing"
 
 	consoleclient "github.com/pluralsh/console/go/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli"
 
 	"github.com/pluralsh/plural-cli/pkg/devbox/bootstrap"
+	"github.com/pluralsh/plural-cli/pkg/devbox/kubeconfig"
 	"github.com/pluralsh/plural-cli/pkg/devbox/state"
 	"github.com/pluralsh/plural-cli/pkg/test/mocks"
 )
@@ -68,4 +72,40 @@ func TestRemoveRunners(t *testing.T) {
 		assert.Empty(t, st.PendingRunners)
 		client.AssertNotCalled(t, "GetCluster", mock.Anything, mock.Anything)
 	})
+}
+
+func TestForgetExistingDevice(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("devbox refuses root")
+	}
+	t.Setenv("HOME", t.TempDir())
+	flags := flag.NewFlagSet("down", flag.ContinueOnError)
+	flags.Bool("forget", true, "")
+	flags.Bool("yes", true, "")
+	flags.Bool("purge", false, "")
+	ctx := cli.NewContext(nil, flags, nil)
+	p := &Plural{}
+	for _, st := range []*state.State{
+		{Mode: state.ModeK3s},
+		{Mode: state.ModeExisting, Cluster: &state.Cluster{Handle: "registered"}},
+		{Mode: state.ModeExisting, Project: &state.Project{Name: "partial"}},
+		{Mode: state.ModeExisting, PendingRunners: []string{"default"}},
+	} {
+		require.NoError(t, st.Save())
+		require.ErrorContains(t, p.handleDown(ctx), "--forget requires")
+	}
+	path, err := kubeconfig.Path()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("fixture"), 0600))
+	st := &state.State{Mode: state.ModeExisting, Kubeconfig: path}
+	require.NoError(t, st.Save())
+	require.NoError(t, flags.Set("purge", "true"))
+	require.ErrorContains(t, p.handleDown(ctx), "--forget requires")
+	require.FileExists(t, path)
+	require.NoError(t, flags.Set("purge", "false"))
+	require.NoError(t, p.handleDown(ctx))
+	require.NoFileExists(t, path)
+	got, err := state.Load()
+	require.NoError(t, err)
+	require.Nil(t, got)
 }

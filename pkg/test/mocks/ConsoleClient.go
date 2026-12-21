@@ -4,6 +4,7 @@ package mocks
 
 import (
 	client "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural-cli/pkg/console"
 
 	mock "github.com/stretchr/testify/mock"
 
@@ -334,6 +335,36 @@ func (_m *ConsoleClient) CreatePullRequest(id string, branch *string, context *s
 
 	if rf, ok := ret.Get(1).(func(string, *string, *string) error); ok {
 		r1 = rf(id, branch, context)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// CreateQueuedPrompt provides a mock function with given fields: jobID, prompt, dequeueAt
+func (_m *ConsoleClient) CreateQueuedPrompt(jobID string, prompt string, dequeueAt time.Time) (*client.QueuedPromptFragment, error) {
+	ret := _m.Called(jobID, prompt, dequeueAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateQueuedPrompt")
+	}
+
+	var r0 *client.QueuedPromptFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, string, time.Time) (*client.QueuedPromptFragment, error)); ok {
+		return rf(jobID, prompt, dequeueAt)
+	}
+	if rf, ok := ret.Get(0).(func(string, string, time.Time) *client.QueuedPromptFragment); ok {
+		r0 = rf(jobID, prompt, dequeueAt)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.QueuedPromptFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, string, time.Time) error); ok {
+		r1 = rf(jobID, prompt, dequeueAt)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -751,6 +782,66 @@ func (_m *ConsoleClient) GetGlobalSettingsMinimal() (*client.DeploymentSettingsF
 	return r0, r1
 }
 
+// GetNotificationSink provides a mock function with given fields: id
+func (_m *ConsoleClient) GetNotificationSink(id string) (*client.NotificationSinkFragment, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetNotificationSink")
+	}
+
+	var r0 *client.NotificationSinkFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*client.NotificationSinkFragment, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *client.NotificationSinkFragment); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.NotificationSinkFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// GetPipeline provides a mock function with given fields: id
+func (_m *ConsoleClient) GetPipeline(id string) (*client.PipelineFragment, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetPipeline")
+	}
+
+	var r0 *client.PipelineFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*client.PipelineFragment, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *client.PipelineFragment); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.PipelineFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // GetPipelineContext provides a mock function with given fields: id
 func (_m *ConsoleClient) GetPipelineContext(id string) (*client.PipelineContextFragment, error) {
 	ret := _m.Called(id)
@@ -769,6 +860,36 @@ func (_m *ConsoleClient) GetPipelineContext(id string) (*client.PipelineContextF
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*client.PipelineContextFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// GetPrAutomation provides a mock function with given fields: id
+func (_m *ConsoleClient) GetPrAutomation(id string) (*client.PrAutomationFragment, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetPrAutomation")
+	}
+
+	var r0 *client.PrAutomationFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*client.PrAutomationFragment, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *client.PrAutomationFragment); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.PrAutomationFragment)
 		}
 	}
 
@@ -841,6 +962,36 @@ func (_m *ConsoleClient) GetProject(name string) (*client.ProjectFragment, error
 	return r0, r1
 }
 
+// GetProvider provides a mock function with given fields: id
+func (_m *ConsoleClient) GetProvider(id string) (*client.ClusterProviderFragment, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetProvider")
+	}
+
+	var r0 *client.ClusterProviderFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*client.ClusterProviderFragment, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *client.ClusterProviderFragment); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.ClusterProviderFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // GetRepository provides a mock function with given fields: id
 func (_m *ConsoleClient) GetRepository(id string) (*client.GetGitRepository, error) {
 	ret := _m.Called(id)
@@ -901,6 +1052,36 @@ func (_m *ConsoleClient) GetServiceContext(name string) (*client.ServiceContextF
 	return r0, r1
 }
 
+// GetStack provides a mock function with given fields: id
+func (_m *ConsoleClient) GetStack(id string) (*client.InfrastructureStackFragment, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetStack")
+	}
+
+	var r0 *client.InfrastructureStackFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*client.InfrastructureStackFragment, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *client.InfrastructureStackFragment); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.InfrastructureStackFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // GetUser provides a mock function with given fields: email
 func (_m *ConsoleClient) GetUser(email string) (*client.UserFragment, error) {
 	ret := _m.Called(email)
@@ -924,6 +1105,36 @@ func (_m *ConsoleClient) GetUser(email string) (*client.UserFragment, error) {
 
 	if rf, ok := ret.Get(1).(func(string) error); ok {
 		r1 = rf(email)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// GetWorkbench provides a mock function with given fields: id
+func (_m *ConsoleClient) GetWorkbench(id string) (*client.WorkbenchFragment, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetWorkbench")
+	}
+
+	var r0 *client.WorkbenchFragment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*client.WorkbenchFragment, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *client.WorkbenchFragment); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.WorkbenchFragment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1111,6 +1322,66 @@ func (_m *ConsoleClient) ListNotificationSinks(after *string, first *int64) (*cl
 	return r0, r1
 }
 
+// ListPipelines provides a mock function with no fields
+func (_m *ConsoleClient) ListPipelines() (*client.GetPipelines, error) {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListPipelines")
+	}
+
+	var r0 *client.GetPipelines
+	var r1 error
+	if rf, ok := ret.Get(0).(func() (*client.GetPipelines, error)); ok {
+		return rf()
+	}
+	if rf, ok := ret.Get(0).(func() *client.GetPipelines); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.GetPipelines)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func() error); ok {
+		r1 = rf()
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListPrAutomations provides a mock function with no fields
+func (_m *ConsoleClient) ListPrAutomations() (*client.ListPrAutomations, error) {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListPrAutomations")
+	}
+
+	var r0 *client.ListPrAutomations
+	var r1 error
+	if rf, ok := ret.Get(0).(func() (*client.ListPrAutomations, error)); ok {
+		return rf()
+	}
+	if rf, ok := ret.Get(0).(func() *client.ListPrAutomations); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.ListPrAutomations)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func() error); ok {
+		r1 = rf()
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ListProjects provides a mock function with no fields
 func (_m *ConsoleClient) ListProjects() ([]*client.ProjectFragment, error) {
 	ret := _m.Called()
@@ -1254,6 +1525,66 @@ func (_m *ConsoleClient) ListStacks() (*client.ListInfrastructureStacks, error) 
 
 	if rf, ok := ret.Get(1).(func() error); ok {
 		r1 = rf()
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListWorkbenchJobs provides a mock function with given fields: workbenchID, page, perPage
+func (_m *ConsoleClient) ListWorkbenchJobs(workbenchID string, page int, perPage int) ([]console.WorkbenchJob, error) {
+	ret := _m.Called(workbenchID, page, perPage)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListWorkbenchJobs")
+	}
+
+	var r0 []console.WorkbenchJob
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int, int) ([]console.WorkbenchJob, error)); ok {
+		return rf(workbenchID, page, perPage)
+	}
+	if rf, ok := ret.Get(0).(func(string, int, int) []console.WorkbenchJob); ok {
+		r0 = rf(workbenchID, page, perPage)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]console.WorkbenchJob)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int, int) error); ok {
+		r1 = rf(workbenchID, page, perPage)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListWorkbenches provides a mock function with given fields: after, first, query
+func (_m *ConsoleClient) ListWorkbenches(after *string, first *int64, query *string) (*client.ListWorkbenches_Workbenches, error) {
+	ret := _m.Called(after, first, query)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListWorkbenches")
+	}
+
+	var r0 *client.ListWorkbenches_Workbenches
+	var r1 error
+	if rf, ok := ret.Get(0).(func(*string, *int64, *string) (*client.ListWorkbenches_Workbenches, error)); ok {
+		return rf(after, first, query)
+	}
+	if rf, ok := ret.Get(0).(func(*string, *int64, *string) *client.ListWorkbenches_Workbenches); ok {
+		r0 = rf(after, first, query)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.ListWorkbenches_Workbenches)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(*string, *int64, *string) error); ok {
+		r1 = rf(after, first, query)
 	} else {
 		r1 = ret.Error(1)
 	}

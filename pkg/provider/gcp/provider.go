@@ -35,8 +35,10 @@ func (in *Provider) Name() string {
 }
 
 func (in *Provider) project() (string, error) {
-	projectID := in.Project()
+	return lookupProject(in.Project())
+}
 
+func lookupProject(projectID string) (string, error) {
 	exists, err := IsProjectExists(projectID)
 	if err != nil {
 		return "", err
