@@ -104,9 +104,10 @@ func (p *Plural) commands() []cli.Command {
 			Usage: "removes this machine's devbox setup from Console",
 			Description: "Removes the runners, Agent Substrate's SandboxConfigs and the cluster's registration (waiting for Console to remove " +
 				"its services). The project and its global services are the service catalog's and stay for the project's other devices. " +
-				"With --purge it also stops and removes the CLI's k3s cluster and its data. Re-run it to finish what Console hadn't removed yet.",
+				"Without --purge the cluster and deployment operator stay. Namespaces, hook pods and CRDs may remain. " +
+				"Re-run it to finish what Console hadn't removed yet.",
 			Flags: append([]cli.Flag{
-				cli.BoolFlag{Name: "purge", Usage: "also stop and delete the k3s cluster the CLI created, with all devbox data"},
+				cli.BoolFlag{Name: "purge", Usage: "remove local devbox files in both modes. Delete the CLI's k3s cluster and its data. On an existing cluster, uninstall the operator only if this setup installed it"},
 				cli.BoolFlag{Name: "print-root-steps", Usage: "print the commands that need root instead of running them"},
 				cli.BoolFlag{Name: "yes", Usage: "don't ask for confirmation"},
 			}, consoleFlags...),

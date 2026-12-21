@@ -21,6 +21,33 @@ func runnerTagged() *consoleclient.ClusterFragment {
 	}}
 }
 
+func TestDownGuidance(t *testing.T) {
+	k3s := downGuidance(&state.State{Mode: state.ModeK3s, AgentInstalled: true})
+	existing := downGuidance(&state.State{Mode: state.ModeExisting, AgentInstalled: true})
+	unowned := downGuidance(&state.State{Mode: state.ModeExisting})
+
+	for _, msg := range []string{k3s, existing, unowned} {
+		assert.Contains(t, msg, "deployment operator")
+		assert.Contains(t, msg, "pingCluster")
+		assert.Contains(t, msg, "ate-system")
+		assert.Contains(t, msg, "hook pods")
+		assert.Contains(t, msg, "CRDs")
+		assert.Contains(t, msg, "plural devbox down --purge")
+	}
+	assert.Contains(t, k3s, "delete the CLI's k3s cluster")
+	for _, msg := range []string{existing, unowned} {
+		assert.Contains(t, msg, "keeps your existing cluster")
+		assert.NotContains(t, msg, "delete")
+	}
+	assert.Contains(t, existing, "uninstall this setup's deployment operator")
+	assert.NotContains(t, unowned, "uninstall")
+
+	// An interrupted up may not have set up a cluster yet.
+	partial := downGuidance(&state.State{})
+	assert.Contains(t, partial, "remove the local devbox files")
+	assert.NotContains(t, partial, "cluster")
+}
+
 func TestRemoveRunners(t *testing.T) {
 	cluster := &state.Cluster{ID: "c1", Handle: "devbox-me", Created: true}
 
