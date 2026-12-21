@@ -85,8 +85,27 @@ func (p *Plural) handleDown(c *cli.Context) error {
 		utils.Warn("Not finished: %s; run plural devbox down again later\n", pending)
 		return nil
 	}
-	utils.Success("This machine is no longer a devbox device. Its cluster is still running; plural devbox down --purge deletes it, plural devbox up registers it again\n")
+	utils.Success("This machine is no longer a devbox device. Run plural devbox up to register it again.\n")
+	utils.Warn("%s", downGuidance(st))
 	return nil
+}
+
+func downGuidance(st *state.State) string {
+	const kept = "Kept the cluster, any installed deployment operator and local devbox files.\n" +
+		"The operator may still contact Console and log pingCluster errors.\n" +
+		"Namespaces such as " + bootstrap.SubstrateNamespace + ", completed hook pods and CRDs may remain.\n"
+	switch st.Mode {
+	case state.ModeK3s:
+		return kept + "Run plural devbox down --purge to delete the CLI's k3s cluster, its data and the local devbox files.\n"
+	case state.ModeExisting:
+		cleanup := "Run plural devbox down --purge to remove the local devbox files"
+		if st.AgentInstalled {
+			cleanup += " and uninstall this setup's deployment operator"
+		}
+		return kept + cleanup + ".\nPurge keeps your existing cluster and can leave namespaces and CRDs behind.\n"
+	default:
+		return "Run plural devbox down --purge to remove the local devbox files.\n"
+	}
 }
 
 // removeFromConsole deletes what the state records as created by devbox in Console, saving the state after each
