@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
+	"github.com/AlecAivazis/survey/v2"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
 	"github.com/pluralsh/plural-cli/pkg/kubernetes"
+	"github.com/pluralsh/plural-cli/pkg/provider"
 
 	"github.com/pluralsh/plural-cli/pkg/utils"
 )
@@ -66,6 +69,10 @@ func (c *Context) Deploy(commit func() error) error {
 
 	if c.Provider.Name() == api.BYOK {
 		return c.deployBYOK(commit)
+	}
+
+	if err := c.runQuotaPreflights(); err != nil {
+		return err
 	}
 
 	if err := c.Provider.CreateBucket(); err != nil {
@@ -147,6 +154,73 @@ func (c *Context) Deploy(commit func() error) error {
 	}
 
 	return c.Prune()
+}
+
+const maxQuotaPreflightRetries = 5
+
+func (c *Context) runQuotaPreflights() error {
+	if c.ignorePreflights {
+		return nil
+	}
+
+	// Skip once the management terraform apply checkpoint has already succeeded.
+	if c.Manifest != nil && c.Manifest.Checkpoint != "" && priorities[c.Manifest.Checkpoint] >= priorities["init"] {
+		return nil
+	}
+
+	// Skip on resume after a failed apply: local state means resources may already
+	// exist and re-requesting full quota headroom would false-fail.
+	if utils.Exists("./terraform/mgmt/terraform.tfstate") {
+		utils.Highlight("Skipping quota preflights; management terraform state already exists\n")
+		return nil
+	}
+
+	provider.SetCloudFlag(c.Cloud)
+
+	preflights := c.Provider.QuotaPreflights()
+	if len(preflights) == 0 {
+		return nil
+	}
+
+	cloudName := c.Provider.Name()
+	run := func() error {
+		var failed error
+		for _, preflight := range preflights {
+			if err := preflight.Validate(); err != nil && failed == nil {
+				failed = err
+			}
+		}
+		return failed
+	}
+
+	if err := run(); err == nil {
+		return nil
+	}
+
+	var lastErr error
+	for attempt := 1; attempt <= maxQuotaPreflightRetries; attempt++ {
+		utils.Highlight("\n%s quota limits must be raised before Terraform can safely proceed.\n", strings.ToUpper(cloudName))
+		if !confirmQuotaFix(fmt.Sprintf("Have the %s quota increases been approved and applied? Re-check quotas now?", strings.ToUpper(cloudName))) {
+			return fmt.Errorf("deployment cancelled because quota preflights failed")
+		}
+		lastErr = run()
+		if lastErr == nil {
+			utils.Success("Quota preflights are now satisfied\n")
+			return nil
+		}
+	}
+	return fmt.Errorf("quota preflights still failing after %d retries: %w", maxQuotaPreflightRetries, lastErr)
+}
+
+func confirmQuotaFix(message string) bool {
+	if value, ok := os.LookupEnv("PLURAL_UP_AFFIRM_QUOTAS_FIXED"); ok {
+		return strings.EqualFold(value, "true") || value == "1"
+	}
+	result := true
+	if err := survey.AskOne(&survey.Confirm{Message: message, Default: true}, &result, survey.WithValidator(survey.Required)); err != nil {
+		return false
+	}
+	return result
 }
 
 func (c *Context) Destroy() error {

@@ -237,6 +237,12 @@ func (aws *AWSProvider) Preflights() []*preflights.Preflight {
 	}
 }
 
+func (aws *AWSProvider) QuotaPreflights() []*preflights.Preflight {
+	return []*preflights.Preflight{
+		{Name: "AWS Quota Availability", Callback: aws.testQuotaAvailability},
+	}
+}
+
 func (aws *AWSProvider) Flush() error {
 	if aws == nil || aws.writer == nil {
 		return nil
