@@ -6,3 +6,4 @@ spec:
   workdir: test/outputs
   automations:
     - file: ../pr-automation.yaml
+      externalDir: ../templates

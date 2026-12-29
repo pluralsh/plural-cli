@@ -8,9 +8,9 @@ spec:
     Sets up a PR to test polly functions as part of CI workflow
   creates:
     templates:
-      - source: ../templates/template.yaml.liquid
+      - source: template.yaml.liquid
         destination: ../outputs/template.yaml.liquid
-        external: false
+        external: true
   scmConnectionRef:
     name: github
 
