@@ -599,10 +599,11 @@ func TestApply(t *testing.T) {
 		},
 	}
 
-	t.Parallel()
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
+			// templates can only read from the working directory, like when they're applied to a checkout
+			t.Chdir(dir)
 			outdir := lo.Ternary(len(c.expectedDir) > 0, c.expectedDir, dir)
 			err := os.Mkdir(filepath.Join(dir, "lua"), os.ModePerm)
 			assert.NilError(t, err)

@@ -15,13 +15,9 @@ func templateReplacement(data []byte, ctx map[string]interface{}) ([]byte, error
 	return template.RenderLiquid(data, bindings)
 }
 
-func replaceTo(from, to string, rep func(data []byte) ([]byte, error)) error {
-	info, err := os.Stat(from)
-	if err != nil {
-		return err
-	}
-
-	data, err := os.ReadFile(from)
+// replaceTo writes the transformed contents of from to the given path, from must be within one of roots
+func replaceTo(from, to string, rep func(data []byte) ([]byte, error), roots ...string) error {
+	data, mode, err := readContained(from, roots...)
 	if err != nil {
 		return err
 	}
@@ -35,11 +31,11 @@ func replaceTo(from, to string, rep func(data []byte) ([]byte, error)) error {
 		return err
 	}
 
-	return os.WriteFile(to, resData, info.Mode())
+	return os.WriteFile(to, resData, mode)
 }
 
 func replaceInPlace(path string, rep func(data []byte) ([]byte, error)) error {
-	return replaceTo(path, path, rep)
+	return replaceTo(path, path, rep, ".")
 }
 
 func removeMatches(glob string) error {
