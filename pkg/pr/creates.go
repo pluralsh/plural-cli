@@ -66,7 +66,7 @@ func applyCreates(creates *CreateSpec, ctx map[string]interface{}) error {
 		for _, replacement := range replacements {
 			if err := replaceTo(replacement.source, replacement.dest, func(data []byte) ([]byte, error) {
 				return templateReplacement(data, ctx)
-			}); err != nil {
+			}, ".", creates.ExternalDir); err != nil {
 				return err
 			}
 		}

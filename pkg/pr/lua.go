@@ -121,7 +121,7 @@ func luaFolder(parent, folder string) (string, error) {
 
 	luaFileContents := make([]string, 0)
 	for _, file := range luaFiles {
-		luaContents, err := os.ReadFile(filepath.Join(parent, file))
+		luaContents, _, err := readContained(filepath.Join(parent, file), parent)
 		if err != nil {
 			return "", fmt.Errorf("failed to read lua file %s: %w", file, err)
 		}
