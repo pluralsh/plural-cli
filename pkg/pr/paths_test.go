@@ -113,3 +113,48 @@ func TestLuaCannotChangeReadableDirectories(t *testing.T) {
 		})
 	}
 }
+
+func TestLuaReadsStayInTheCheckout(t *testing.T) {
+	cases := []struct {
+		path    string
+		allowed bool
+	}{
+		{path: "file", allowed: true},
+		{path: "inner-link", allowed: true},
+		{path: "file-link"},
+		{path: "dir-link/file"},
+		{path: "../checkout-sibling/file"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.path, func(t *testing.T) {
+			root := t.TempDir()
+			checkout, outside := filepath.Join(root, "checkout"), filepath.Join(root, "checkout-sibling")
+			for _, dir := range []string{checkout, outside} {
+				require.NoError(t, os.MkdirAll(dir, 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "file"), []byte(filepath.Base(dir)), 0644))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "template"), []byte("{{ context.content }}"), 0644))
+			require.NoError(t, os.Symlink("file", filepath.Join(checkout, "inner-link")))
+			require.NoError(t, os.Symlink(filepath.Join(outside, "file"), filepath.Join(checkout, "file-link")))
+			require.NoError(t, os.Symlink(outside, filepath.Join(checkout, "dir-link")))
+			t.Chdir(checkout)
+
+			require.NoError(t, pr.Apply(&pr.PrTemplate{
+				Context: map[string]interface{}{"path": c.path},
+				Spec: pr.PrTemplateSpec{
+					Lua:     &pr.LuaSpec{Script: `context["content"] = require("fs").read(context.path) or "denied"`},
+					Creates: &pr.CreateSpec{Templates: []*pr.CreateTemplate{{Source: "template", Destination: "out"}}},
+				},
+			}))
+
+			out, err := os.ReadFile(filepath.Join(checkout, "out"))
+			require.NoError(t, err)
+			if c.allowed {
+				require.Equal(t, "checkout", string(out))
+				return
+			}
+			require.Equal(t, "denied", string(out))
+		})
+	}
+}
