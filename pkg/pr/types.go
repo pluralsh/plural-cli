@@ -44,7 +44,8 @@ type Helm struct {
 }
 
 type LuaSpec struct {
-	ExternalDir string `json:"externalDir"`
+	// ExternalDir is only set by the caller, see CreateSpec
+	ExternalDir string `json:"-"`
 	External    bool   `json:"external"`
 	Script      string `json:"script"`
 	Folder      string `json:"folder"`
@@ -91,7 +92,8 @@ type YamlOverlay struct {
 }
 
 type CreateSpec struct {
-	ExternalDir string
+	// ExternalDir is a directory templates can read from, so it's only set by the caller and never decoded from a spec or Lua
+	ExternalDir string            `json:"-"`
 	Templates   []*CreateTemplate `json:"templates"`
 }
 

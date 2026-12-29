@@ -68,3 +68,48 @@ func TestApplyContainsReads(t *testing.T) {
 		})
 	}
 }
+
+func TestLuaCannotChangeReadableDirectories(t *testing.T) {
+	cases := []struct {
+		name     string
+		creates  *pr.CreateSpec
+		template string
+	}{
+		{name: "with creates in the spec", creates: &pr.CreateSpec{}, template: `{source = "file", destination = "out", external = true}`},
+		{name: "without creates in the spec", template: `{source = "file", destination = "out", external = true}`},
+		{name: "without an external source", creates: &pr.CreateSpec{}, template: `{source = context.outside .. "/file", destination = "out"}`},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			checkout, external, outside := filepath.Join(root, "checkout"), filepath.Join(root, "external"), filepath.Join(root, "outside")
+			for _, dir := range []string{checkout, external, outside} {
+				require.NoError(t, os.MkdirAll(dir, 0755))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "file"), []byte("outside"), 0644))
+			t.Chdir(checkout)
+
+			if c.creates != nil {
+				c.creates.ExternalDir = external
+			}
+
+			err := pr.Apply(&pr.PrTemplate{
+				Context: map[string]interface{}{"outside": outside},
+				Spec: pr.PrTemplateSpec{
+					Creates: c.creates,
+					Lua: &pr.LuaSpec{
+						ExternalDir: external,
+						Script: `
+							prAutomation["creates"] = {externalDir = context.outside, ExternalDir = context.outside, templates = {` + c.template + `}}
+							prAutomation["lua"] = {externalDir = context.outside}
+						`,
+					},
+				},
+			})
+
+			require.Error(t, err)
+			require.NoFileExists(t, filepath.Join(checkout, "out"))
+		})
+	}
+}
