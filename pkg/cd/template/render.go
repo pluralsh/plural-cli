@@ -5,8 +5,8 @@ import (
 	"os"
 	"strings"
 
-	console "github.com/pluralsh/console/go/client"
-	"github.com/pluralsh/console/go/polly/template"
+	console "github.com/pluralsh/plural/go/client"
+	"github.com/pluralsh/plural/go/polly/template"
 )
 
 func RenderYaml(path string, bindings map[string]interface{}) ([]byte, error) {

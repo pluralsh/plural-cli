@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	consoleclient "github.com/pluralsh/console/go/client"
+	consoleclient "github.com/pluralsh/plural/go/client"
 
 	pkgagents "github.com/pluralsh/plural-cli/pkg/agents"
 )

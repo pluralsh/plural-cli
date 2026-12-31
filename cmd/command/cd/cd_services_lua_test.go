@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	client "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/test/mocks"
+	client "github.com/pluralsh/plural/go/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"

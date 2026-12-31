@@ -11,7 +11,7 @@ import (
 
 	"github.com/Yamashou/gqlgenc/clientv2"
 	consoleclientv2 "github.com/gqlgo/gqlgenc/clientv2"
-	consoleclient "github.com/pluralsh/console/go/client"
+	consoleclient "github.com/pluralsh/plural/go/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2/gqlerror"

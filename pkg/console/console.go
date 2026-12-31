@@ -8,8 +8,8 @@ import (
 	neturl "net/url"
 	"time"
 
-	consoleclient "github.com/pluralsh/console/go/client"
 	clierrors "github.com/pluralsh/plural-cli/pkg/utils/errors"
+	consoleclient "github.com/pluralsh/plural/go/client"
 )
 
 type consoleClient struct {

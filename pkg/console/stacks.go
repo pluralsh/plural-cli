@@ -1,7 +1,7 @@
 package console
 
 import (
-	gqlclient "github.com/pluralsh/console/go/client"
+	gqlclient "github.com/pluralsh/plural/go/client"
 	"github.com/samber/lo"
 )
 

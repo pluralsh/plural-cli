@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 // SessionBundle contains a downloaded agent session archive and the console run

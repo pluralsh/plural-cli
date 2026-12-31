@@ -7,7 +7,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/pluralsh/console/go/polly/retry"
+	"github.com/pluralsh/plural/go/polly/retry"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
 	plrltpl "github.com/pluralsh/plural-cli/pkg/template"

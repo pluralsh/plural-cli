@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	gqlclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/utils"
+	gqlclient "github.com/pluralsh/plural/go/client"
 	"github.com/samber/lo"
 	"github.com/urfave/cli"
 	"k8s.io/apimachinery/pkg/util/wait"

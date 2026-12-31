@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	gqlclient "github.com/pluralsh/console/go/client"
-	"github.com/pluralsh/console/go/polly/template"
+	gqlclient "github.com/pluralsh/plural/go/client"
+	"github.com/pluralsh/plural/go/polly/template"
 	"github.com/samber/lo"
 	"sigs.k8s.io/yaml"
 )

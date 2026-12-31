@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	consoleclient "github.com/pluralsh/console/go/client"
+	consoleclient "github.com/pluralsh/plural/go/client"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
 )

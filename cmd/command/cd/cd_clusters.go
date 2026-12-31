@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/AlecAivazis/survey/v2"
-	gqlclient "github.com/pluralsh/console/go/client"
-	"github.com/pluralsh/console/go/polly/algorithms"
-	"github.com/pluralsh/console/go/polly/containers"
+	gqlclient "github.com/pluralsh/plural/go/client"
+	"github.com/pluralsh/plural/go/polly/algorithms"
+	"github.com/pluralsh/plural/go/polly/containers"
 	"github.com/samber/lo"
 	"github.com/urfave/cli"
 	"sigs.k8s.io/yaml"

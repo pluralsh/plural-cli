@@ -6,8 +6,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/common"
+	"github.com/pluralsh/plural/go/client"
 	"k8s.io/helm/pkg/strvals"
 
 	"github.com/pluralsh/plural-cli/pkg/console"

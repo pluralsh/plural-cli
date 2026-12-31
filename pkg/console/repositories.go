@@ -1,8 +1,8 @@
 package console
 
 import (
-	gqlclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/api"
+	gqlclient "github.com/pluralsh/plural/go/client"
 )
 
 func (c *consoleClient) CreateRepository(url string, privateKey, passphrase, username, password *string) (*gqlclient.CreateGitRepository, error) {

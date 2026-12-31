@@ -10,7 +10,7 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/utils/git"
 )
 
-const consoleValuesTemplateURL = "https://raw.githubusercontent.com/pluralsh/console/refs/heads/master/templates/values.yaml.liquid"
+const consoleValuesTemplateURL = "https://raw.githubusercontent.com/pluralsh/plural/refs/heads/master/templates/values.yaml.liquid"
 
 type templatePair struct {
 	from      string

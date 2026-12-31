@@ -4,7 +4,7 @@ import (
 	"context"
 	"path/filepath"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 // OpencodeRestorer imports and resumes Opencode session state.

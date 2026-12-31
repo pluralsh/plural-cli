@@ -3,8 +3,8 @@ package console
 import (
 	"fmt"
 
-	gqlclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/api"
+	gqlclient "github.com/pluralsh/plural/go/client"
 )
 
 func (c *consoleClient) UpdateDeploymentSettings(attr gqlclient.DeploymentSettingsAttributes) (*gqlclient.UpdateDeploymentSettings, error) {

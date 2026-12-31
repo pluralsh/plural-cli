@@ -3,8 +3,8 @@ package console
 import (
 	"errors"
 
-	consoleclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/api"
+	consoleclient "github.com/pluralsh/plural/go/client"
 )
 
 func (c *consoleClient) CreateBootstrapToken(attributes consoleclient.BootstrapTokenAttributes) (string, error) {

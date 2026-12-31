@@ -4,8 +4,8 @@ import (
 	"fmt"
 
 	"github.com/AlecAivazis/survey/v2"
-	gqlclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/api"
+	gqlclient "github.com/pluralsh/plural/go/client"
 )
 
 func AskCloudSettings(provider string) (*gqlclient.CloudSettingsAttributes, error) {

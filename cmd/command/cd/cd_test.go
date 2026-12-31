@@ -7,10 +7,10 @@ import (
 	"os"
 	"testing"
 
-	consoleclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/cmd/command/plural"
 	pluralclient "github.com/pluralsh/plural-cli/pkg/client"
 	"github.com/pluralsh/plural-cli/pkg/test/mocks"
+	consoleclient "github.com/pluralsh/plural/go/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"

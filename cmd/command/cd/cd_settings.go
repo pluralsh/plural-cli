@@ -1,9 +1,9 @@
 package cd
 
 import (
-	consoleclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/common"
 	"github.com/pluralsh/plural-cli/pkg/utils"
+	consoleclient "github.com/pluralsh/plural/go/client"
 	"github.com/urfave/cli"
 )
 
