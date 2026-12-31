@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 // SessionManifest is the metadata embedded in an uploaded agent session archive.

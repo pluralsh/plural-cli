@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 // ClaudeRestorer restores Claude CLI session state and launches Claude resume.

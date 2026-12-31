@@ -6,8 +6,8 @@ import (
 	"github.com/pluralsh/plural-cli/pkg/common"
 
 	"github.com/pkg/errors"
-	gqlclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/utils"
+	gqlclient "github.com/pluralsh/plural/go/client"
 	"github.com/urfave/cli"
 )
 

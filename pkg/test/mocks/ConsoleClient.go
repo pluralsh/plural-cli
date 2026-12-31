@@ -3,7 +3,7 @@
 package mocks
 
 import (
-	client "github.com/pluralsh/console/go/client"
+	client "github.com/pluralsh/plural/go/client"
 
 	mock "github.com/stretchr/testify/mock"
 

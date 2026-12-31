@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/console"
+	"github.com/pluralsh/plural/go/client"
 
 	"github.com/pluralsh/plural-cli/pkg/utils"
 	"github.com/pluralsh/polly/luautils"

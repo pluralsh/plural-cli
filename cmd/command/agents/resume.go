@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	consoleclient "github.com/pluralsh/console/go/client"
+	consoleclient "github.com/pluralsh/plural/go/client"
 	"github.com/urfave/cli"
 
 	pkgagents "github.com/pluralsh/plural-cli/pkg/agents"

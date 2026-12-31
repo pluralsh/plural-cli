@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	consoleclient "github.com/pluralsh/console/go/client"
+	consoleclient "github.com/pluralsh/plural/go/client"
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	consoleerrors "github.com/pluralsh/plural-cli/pkg/console/errors"

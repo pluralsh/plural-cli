@@ -3,7 +3,7 @@ package template
 import (
 	"strings"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 func clusterConfiguration(cluster *console.BaseClusterFragment) map[string]interface{} {

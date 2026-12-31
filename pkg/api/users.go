@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/pluralsh/console/go/polly/algorithms"
 	"github.com/pluralsh/gqlclient"
+	"github.com/pluralsh/plural/go/polly/algorithms"
 	"github.com/samber/lo"
 )
 

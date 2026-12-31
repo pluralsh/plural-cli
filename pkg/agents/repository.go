@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 // Repository prepares and validates the user's local clone before session resume.

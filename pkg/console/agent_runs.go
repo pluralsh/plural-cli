@@ -1,7 +1,7 @@
 package console
 
 import (
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 	"github.com/samber/lo"
 
 	"github.com/pluralsh/plural-cli/pkg/api"

@@ -3,7 +3,7 @@ package agents
 import (
 	"fmt"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 // OverwritePrompt decides whether an existing local provider session file can be

@@ -1,8 +1,8 @@
 package console
 
 import (
-	consoleclient "github.com/pluralsh/console/go/client"
 	"github.com/pluralsh/plural-cli/pkg/api"
+	consoleclient "github.com/pluralsh/plural/go/client"
 )
 
 func (c *consoleClient) GetUser(email string) (*consoleclient.UserFragment, error) {

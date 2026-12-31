@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 // GeminiRestorer restores Gemini CLI session state and launches gemini resume.

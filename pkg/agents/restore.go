@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 // RestoreOptions are the inputs a provider restorer needs to recreate local

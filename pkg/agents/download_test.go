@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/pluralsh/console/go/client"
+	"github.com/pluralsh/plural/go/client"
 )
 
 func TestHTTPArchiveStoreDownloadStoresUnderPluralHome(t *testing.T) {

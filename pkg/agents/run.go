@@ -3,7 +3,7 @@ package agents
 import (
 	"strings"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 func agentRunSessionURL(run *console.AgentRunMinimalFragment) string {

@@ -12,7 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/AlecAivazis/survey/v2"
-	pollytemplate "github.com/pluralsh/console/go/polly/template"
+	pollytemplate "github.com/pluralsh/plural/go/polly/template"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	k8sclient "k8s.io/client-go/kubernetes"
@@ -32,8 +32,8 @@ import (
 )
 
 const (
-	templateUrl = "https://raw.githubusercontent.com/pluralsh/console/master/templates/values.yaml.liquid"
-	tplUrl      = "https://raw.githubusercontent.com/pluralsh/console/master/templates/values.yaml.tpl"
+	templateUrl = "https://raw.githubusercontent.com/pluralsh/plural/master/templates/values.yaml.liquid"
+	tplUrl      = "https://raw.githubusercontent.com/pluralsh/plural/master/templates/values.yaml.tpl"
 
 	noClusterIssuer     = "(none)"
 	defaultIngressClass = "nginx"

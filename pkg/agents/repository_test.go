@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 )
 
 func TestGitRepositoryApplyPatchUsesBaseBranch(t *testing.T) {

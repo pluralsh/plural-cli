@@ -4,7 +4,7 @@ import (
 	"os"
 	"strings"
 
-	console "github.com/pluralsh/console/go/client"
+	console "github.com/pluralsh/plural/go/client"
 	"sigs.k8s.io/yaml"
 )
 
