@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"sigs.k8s.io/yaml"
 
@@ -43,6 +44,11 @@ func ReadConfig() (conf Config) {
 		return Config{}
 	}
 	return
+}
+
+// AccessTokensUrl is the page of the console at url where users create access tokens
+func AccessTokensUrl(url string) string {
+	return strings.TrimSuffix(NormalizeUrl(url), "/gql") + "/profile/access-tokens"
 }
 
 func (conf *Config) Validate() error {

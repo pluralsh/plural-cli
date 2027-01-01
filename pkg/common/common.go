@@ -47,21 +47,29 @@ func login(c *cli.Context) error {
 	}
 
 	conf := &config.Config{Endpoint: c.String("endpoint")}
-	tokensUrl := conf.BaseUrl() + "/profile/tokens"
-	fmt.Printf("Create an access token at %s and copy it here to log in\n", tokensUrl)
-
-	token, err := readToken("Enter your Plural access token: ")
-	fmt.Println()
+	token, err := PromptAccessToken("Plural", conf.BaseUrl()+"/profile/tokens")
 	if err != nil {
-		return fmt.Errorf("could not read your access token, run this in an interactive terminal: %w", err)
-	}
-	if token == "" {
-		return fmt.Errorf("an access token is required to log in, create one at %s", tokensUrl)
+		return err
 	}
 
 	conf.Token = token
 	conf.ReportErrors = Affirm("Would you be willing to report any errors to Plural to help with debugging?", "PLURAL_LOGIN_AFFIRM_REPORT_ERRORS")
 	return postLogin(conf, c, true)
+}
+
+// PromptAccessToken asks for an access token of app, telling the user where they can create one
+func PromptAccessToken(app, tokensUrl string) (string, error) {
+	fmt.Printf("Create an access token at %s and copy it here to log in\n", tokensUrl)
+
+	token, err := readToken(fmt.Sprintf("Enter your %s access token: ", app))
+	fmt.Println()
+	if err != nil {
+		return "", fmt.Errorf("could not read your access token, run this in an interactive terminal: %w", err)
+	}
+	if token == "" {
+		return "", fmt.Errorf("an access token is required to log in, create one at %s", tokensUrl)
+	}
+	return token, nil
 }
 
 // postLogin checks the credentials in conf and makes them the current ones, saving them if they're new

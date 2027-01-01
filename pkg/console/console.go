@@ -21,6 +21,7 @@ type consoleClient struct {
 }
 
 type ConsoleClient interface {
+	Me() (*consoleclient.Me_Me, error)
 	Url() string
 	ExtUrl() string
 	Token() string
