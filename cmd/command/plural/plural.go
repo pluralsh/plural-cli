@@ -105,6 +105,10 @@ func CreateNewApp(plural *Plural) *cli.App {
 	app.Usage = "Tooling to manage your installed plural applications"
 	app.EnableBashCompletion = true
 	app.Flags = globalFlags()
+	app.Before = func(*cli.Context) error {
+		conf.SecureDir()
+		return nil
+	}
 	commands := make([]cli.Command, 0, 17+len(plural.getCommands()))
 	commands = append(commands,
 		api.Command(plural.Plural),

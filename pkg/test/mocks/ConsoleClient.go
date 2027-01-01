@@ -1261,6 +1261,36 @@ func (_m *ConsoleClient) ListStacks() (*client.ListInfrastructureStacks, error) 
 	return r0, r1
 }
 
+// Me provides a mock function with no fields
+func (_m *ConsoleClient) Me() (*client.Me_Me, error) {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Me")
+	}
+
+	var r0 *client.Me_Me
+	var r1 error
+	if rf, ok := ret.Get(0).(func() (*client.Me_Me, error)); ok {
+		return rf()
+	}
+	if rf, ok := ret.Get(0).(func() *client.Me_Me); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*client.Me_Me)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func() error); ok {
+		r1 = rf()
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // MyCluster provides a mock function with no fields
 func (_m *ConsoleClient) MyCluster() (*client.MyCluster, error) {
 	ret := _m.Called()

@@ -7,10 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/pkg/browser"
 	"github.com/urfave/cli"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
@@ -26,6 +24,9 @@ import (
 
 var (
 	loggedIn = false
+
+	// replaced in tests
+	readToken = utils.ReadPwd
 )
 
 func HandleLogin(c *cli.Context) error {
@@ -46,34 +47,33 @@ func login(c *cli.Context) error {
 	}
 
 	conf := &config.Config{Endpoint: c.String("endpoint")}
-	client := api.FromConfig(conf)
-	device, err := client.DeviceLogin()
+	token, err := PromptAccessToken("Plural", conf.BaseUrl()+"/profile/tokens")
 	if err != nil {
-		return api.GetErrorResponse(err, "DeviceLogin")
+		return err
 	}
 
-	fmt.Printf("logging into Plural at %s\n", device.LoginUrl)
-	if err := browser.OpenURL(device.LoginUrl); err != nil {
-		fmt.Printf("Open %s in your browser to proceed\n", device.LoginUrl)
-	}
-
-	var jwt string
-	for {
-		result, err := client.PollLoginToken(device.DeviceToken)
-		if err == nil {
-			jwt = result
-			break
-		}
-
-		time.Sleep(2 * time.Second)
-	}
-
-	conf.Token = jwt
+	conf.Token = token
 	conf.ReportErrors = Affirm("Would you be willing to report any errors to Plural to help with debugging?", "PLURAL_LOGIN_AFFIRM_REPORT_ERRORS")
 	return postLogin(conf, c, true)
 }
 
-func postLogin(conf *config.Config, c *cli.Context, needsToken bool) error {
+// PromptAccessToken asks for an access token of app, telling the user where they can create one
+func PromptAccessToken(app, tokensUrl string) (string, error) {
+	fmt.Printf("Create an access token at %s and copy it here to log in\n", tokensUrl)
+
+	token, err := readToken(fmt.Sprintf("Enter your %s access token: ", app))
+	fmt.Println()
+	if err != nil {
+		return "", fmt.Errorf("could not read your access token, run this in an interactive terminal: %w", err)
+	}
+	if token == "" {
+		return "", fmt.Errorf("an access token is required to log in, create one at %s", tokensUrl)
+	}
+	return token, nil
+}
+
+// postLogin checks the credentials in conf and makes them the current ones, saving them if they're new
+func postLogin(conf *config.Config, c *cli.Context, isNew bool) error {
 	client := api.FromConfig(conf)
 	me, err := client.Me()
 	if err != nil {
@@ -82,6 +82,11 @@ func postLogin(conf *config.Config, c *cli.Context, needsToken bool) error {
 
 	conf.Email = me.Email
 	fmt.Printf("\nLogged in as %s!\n", me.Email)
+	if isNew {
+		if err := conf.Flush(); err != nil {
+			return err
+		}
+	}
 
 	saEmail := c.String("service-account")
 	if saEmail != "" {
@@ -93,20 +98,18 @@ func postLogin(conf *config.Config, c *cli.Context, needsToken bool) error {
 		conf.Email = email
 		conf.Token = jwt
 		fmt.Printf("Assumed service account %s\n", saEmail)
-		client = api.FromConfig(conf)
-		needsToken = c.Command.Name == "login"
-	}
 
-	// Platform only returns plaintext at creation. Reuse an authenticated
-	// profile and keep temporary service account impersonation in memory.
-	if needsToken {
-		token, err := client.CreateAccessToken()
-		if err != nil {
-			return api.GetErrorResponse(err, "CreateAccessToken")
-		}
-		conf.Token = token
-		if err := conf.Flush(); err != nil {
-			return err
+		// only `plural login` switches the saved profile to the service account, which takes a token of its own.
+		// Anything else impersonates it just for this run, in memory.
+		if c.Command.Name == "login" {
+			token, err := api.FromConfig(conf).CreateAccessToken()
+			if err != nil {
+				return api.GetErrorResponse(err, "CreateAccessToken")
+			}
+			conf.Token = token
+			if err := conf.Flush(); err != nil {
+				return err
+			}
 		}
 	}
 

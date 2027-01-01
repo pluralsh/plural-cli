@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/pluralsh/plural-cli/pkg/api"
+	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/pkg/utils"
 	"github.com/pluralsh/plural-cli/pkg/utils/git"
 	"github.com/pluralsh/plural-cli/pkg/utils/pathing"
@@ -70,10 +71,11 @@ func backupKey(key string) error {
 			}
 
 			utils.Highlight("===> backing up aes key to %s\n", bp)
-			if err := os.MkdirAll(filepath.Dir(bp), os.ModePerm); err != nil {
+			contents, err := os.ReadFile(p)
+			if err != nil {
 				return err
 			}
-			return utils.CopyFile(p, bp)
+			return config.WriteSecret(bp, contents)
 		}
 	}
 

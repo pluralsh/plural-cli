@@ -195,11 +195,7 @@ func (c *Config) Save(filename string) error {
 	}
 
 	f, _ := PluralDir(filename)
-	if err := os.MkdirAll(filepath.Dir(f), os.ModePerm); err != nil {
-		return err
-	}
-
-	return os.WriteFile(f, io, 0644)
+	return WriteSecret(f, io)
 }
 
 func (c *Config) Flush() error {

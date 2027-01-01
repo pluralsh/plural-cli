@@ -5,8 +5,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/pluralsh/plural-cli/pkg/config"
 )
 
 const (
@@ -43,6 +46,11 @@ func ReadConfig() (conf Config) {
 	return
 }
 
+// AccessTokensUrl is the page of the console at url where users create access tokens
+func AccessTokensUrl(url string) string {
+	return strings.TrimSuffix(NormalizeUrl(url), "/gql") + "/profile/access-tokens"
+}
+
 func (conf *Config) Validate() error {
 	url, err := url.Parse(conf.Url)
 	if err != nil {
@@ -72,10 +80,5 @@ func (conf *Config) Save() error {
 		return err
 	}
 
-	f := configFile()
-	if err := os.MkdirAll(filepath.Dir(f), os.ModePerm); err != nil {
-		return err
-	}
-
-	return os.WriteFile(f, io, 0644)
+	return config.WriteSecret(configFile(), io)
 }

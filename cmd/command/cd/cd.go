@@ -24,6 +24,9 @@ func init() {
 var consoleToken string
 var consoleURL string
 
+// replaced in tests
+var promptToken = common.PromptAccessToken
+
 type Plural struct {
 	client.Plural
 	HelmConfiguration *action.Configuration
@@ -208,17 +211,36 @@ func (p *Plural) HandleCdLogin(c *cli.Context) (err error) {
 		}
 	}
 
-	token := c.String("token")
-	if token == "" {
-		token, err = utils.ReadPwd("Enter your console access token: ")
-		if err != nil {
-			return
-		}
+	if url == "" {
+		return fmt.Errorf("the url of your console is required to log in")
 	}
 
-	url = console.NormalizeUrl(url)
-	conf := console.Config{Url: url, Token: token}
-	return conf.Save()
+	conf := console.Config{Url: console.NormalizeUrl(url), Token: c.String("token")}
+	if conf.Token != "" {
+		return conf.Save()
+	}
+
+	if err := conf.Validate(); err != nil {
+		return err
+	}
+	if conf.Token, err = promptToken("console", console.AccessTokensUrl(url)); err != nil {
+		return err
+	}
+
+	consoleClient, err := console.NewConsoleClient(conf.Token, conf.Url)
+	if err != nil {
+		return err
+	}
+	me, err := consoleClient.Me()
+	if err != nil {
+		return fmt.Errorf("could not log in to your console with this access token: %w", err)
+	}
+	if err := conf.Save(); err != nil {
+		return err
+	}
+
+	fmt.Printf("Logged in to %s as %s!\n", common.GetHostnameFromURL(url), me.Email)
+	return nil
 }
 
 func (p *Plural) handleInstallControlPlane(_ *cli.Context) error {
