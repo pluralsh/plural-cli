@@ -23,18 +23,18 @@ func WriteSecret(path string, contents []byte) error {
 }
 
 // SecureDir takes away everyone else's access to ~/.plural and the files in it, as earlier versions of the cli let any
-// user of the machine read them.  It's best effort: the directory can be a read-only mount, for one.
+// user of the machine read them.  Links in it are left alone, as what they point to can be shared on purpose.  It's best
+// effort: the directory can be a read-only mount, for one.
 func SecureDir() {
 	dir, err := PluralDir()
 	if err != nil {
 		return
 	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return
-	}
-
-	restrict(dir)
 	for _, d := range []string{dir, filepath.Join(dir, "keybackups")} {
+		if info, err := os.Lstat(d); err != nil || (d != dir && !info.IsDir()) {
+			continue
+		}
+		restrict(d)
 		entries, err := os.ReadDir(d)
 		if err != nil {
 			continue
@@ -45,9 +45,10 @@ func SecureDir() {
 	}
 }
 
-// restrict drops the group's and others' permissions, leaving the owner's as they are
+// restrict drops the group's and others' permissions of a file or directory, but not of what a link points to, and
+// leaves the owner's as they are
 func restrict(path string) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
 		return
 	}

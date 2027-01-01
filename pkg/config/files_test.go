@@ -55,3 +55,28 @@ func TestFilesAreOnlyReadableByTheirOwner(t *testing.T) {
 		requireMode(t, 0o600, f)
 	}
 }
+
+func TestSecureDirLeavesLinkTargetsAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no unix permissions")
+	}
+	home, shared := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, pluralDir)
+	require.NoError(t, os.Mkdir(dir, 0o755))
+
+	target := filepath.Join(shared, "backups")
+	file := filepath.Join(target, "file")
+	require.NoError(t, os.Mkdir(target, 0o755))
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+	require.NoError(t, os.Chmod(target, 0o755))
+	require.NoError(t, os.Chmod(file, 0o644))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, "ai")))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, "keybackups")))
+	require.NoError(t, os.Symlink(file, filepath.Join(dir, "linked.yml")))
+
+	SecureDir()
+	requireMode(t, 0o700, dir)
+	requireMode(t, 0o755, target)
+	requireMode(t, 0o644, file)
+}
