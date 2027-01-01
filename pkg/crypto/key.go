@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/mitchellh/go-homedir"
+	"github.com/pluralsh/plural-cli/pkg/config"
 	"github.com/pluralsh/plural-cli/pkg/utils"
 	"github.com/pluralsh/plural-cli/pkg/utils/pathing"
 	"gopkg.in/yaml.v2"
@@ -140,7 +141,7 @@ func (k *AESKey) Flush() error {
 		return err
 	}
 
-	return os.WriteFile(getKeyPath(), io, 0644)
+	return config.WriteSecret(getKeyPath(), io)
 }
 
 func (k *AESKey) ID() string {

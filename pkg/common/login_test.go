@@ -2,6 +2,7 @@ package common
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"net/http"
@@ -48,12 +49,14 @@ func TestLoginCredentials(t *testing.T) {
 	const service = "service@example.invalid"
 	for _, tt := range []struct {
 		name, command, account string
-		device, persist        bool
+		pasted, created        bool
 		wantToken              string
 	}{
 		{"existing profile on up", "up", "", false, false, "saved"},
 		{"existing profile on login", "login", "", false, false, "saved"},
-		{"fresh device login", "up", "", true, true, "created"},
+		{"pasted access token", "up", "", true, false, "pasted"},
+		{"pasted access token and temporary service account", "up", service, true, false, "impersonated"},
+		{"pasted access token and persistent service account", "login", service, true, true, "created"},
 		{"temporary service account", "up", service, false, false, "impersonated"},
 		{"persistent service account", "login", service, false, true, "created"},
 	} {
@@ -72,12 +75,16 @@ func TestLoginCredentials(t *testing.T) {
 			ctx := cli.NewContext(cli.NewApp(), flags, nil)
 			ctx.Command.Name = tt.command
 			conf := config.Config{Email: "user@example.invalid", Token: "saved", Endpoint: "auth.invalid"}
-			require.NoError(t, conf.Flush())
-
-			auth := conf.Token
-			if tt.device {
-				auth = "device"
+			saved := conf.Token
+			if tt.pasted {
+				saved = "pasted"
+				flags.String("endpoint", conf.Endpoint, "")
+				t.Setenv("PLURAL_LOGIN_AFFIRM_REPORT_ERRORS", "false")
+				stubPrompt(t, "pasted", nil)
+			} else {
+				require.NoError(t, conf.Flush())
 			}
+			auth := saved
 			var calls []string
 			http.DefaultTransport = loginTransport(func(req *http.Request) (*http.Response, error) {
 				require.Equal(t, "auth.invalid", req.URL.Host)
@@ -100,28 +107,43 @@ func TestLoginCredentials(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
 
-			if tt.device {
-				conf.Token = auth
-				require.NoError(t, postLogin(&conf, ctx, true))
-			} else {
-				require.NoError(t, HandleLogin(ctx))
-			}
+			require.NoError(t, HandleLogin(ctx))
 			want := []string{"Me"}
 			if tt.account != "" {
 				want = append(want, "ImpersonateServiceAccount")
 				require.Equal(t, service, config.Read().Email)
 			}
-			if tt.persist {
+			if tt.created {
 				want = append(want, "CreateAccessToken")
 			}
 			require.Equal(t, want, calls)
 			require.Equal(t, tt.wantToken, config.Read().Token)
 			config.SetConfig(nil)
-			if tt.persist {
+			if tt.created {
 				require.Equal(t, "created", config.Read().Token)
 			} else {
-				require.Equal(t, "saved", config.Read().Token)
+				require.Equal(t, saved, config.Read().Token)
 			}
+		})
+	}
+}
+
+func stubPrompt(t *testing.T, token string, err error) {
+	t.Helper()
+	read := readToken
+	t.Cleanup(func() { readToken = read })
+	readToken = func(string) (string, error) { return token, err }
+}
+
+func TestLoginWithoutATokenSavesNothing(t *testing.T) {
+	for name, err := range map[string]error{"blank": nil, "not a terminal": errors.New("inappropriate ioctl for device")} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			stubPrompt(t, "", err)
+			flags := flag.NewFlagSet("login", flag.ContinueOnError)
+			flags.String("endpoint", "auth.invalid", "")
+			require.Error(t, HandleLogin(cli.NewContext(cli.NewApp(), flags, nil)))
+			require.False(t, config.Exists())
 		})
 	}
 }

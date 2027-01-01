@@ -25,8 +25,6 @@ func (t *authedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 type Client interface {
 	Me() (*Me, error)
 	LoginMethod(email string) (*LoginMethod, error)
-	PollLoginToken(token string) (string, error)
-	DeviceLogin() (*DeviceLogin, error)
 	Login(email string, pwd string) (string, error)
 	ImpersonateServiceAccount(email string) (string, string, error)
 	CreateAccessToken() (string, error)

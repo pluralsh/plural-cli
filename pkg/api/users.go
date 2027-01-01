@@ -21,11 +21,6 @@ type KeyBackupAttributes struct {
 	Key          string
 }
 
-type DeviceLogin struct {
-	LoginUrl    string
-	DeviceToken string
-}
-
 type LoginMethod struct {
 	LoginMethod string
 	Token       string
@@ -63,35 +58,6 @@ func (client *client) LoginMethod(email string) (*LoginMethod, error) {
 		LoginMethod: string(resp.LoginMethod.LoginMethod),
 		Token:       *resp.LoginMethod.Token,
 	}, nil
-}
-
-func (client *client) PollLoginToken(token string) (string, error) {
-	resp, err := client.pluralClient.PollLoginToken(client.ctx, token)
-	if err != nil {
-		return "", err
-	}
-
-	if resp.LoginToken != nil && resp.LoginToken.Jwt != nil {
-		return *resp.LoginToken.Jwt, err
-	}
-
-	return "", fmt.Errorf("the JWT token is empty")
-}
-
-func (client *client) DeviceLogin() (*DeviceLogin, error) {
-	resp, err := client.pluralClient.DevLogin(client.ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.DeviceLogin != nil {
-		return &DeviceLogin{
-			LoginUrl:    resp.DeviceLogin.LoginURL,
-			DeviceToken: resp.DeviceLogin.DeviceToken,
-		}, nil
-	}
-
-	return nil, fmt.Errorf("the response DeviceLogin is nil")
 }
 
 func (client *client) Login(email, pwd string) (string, error) {

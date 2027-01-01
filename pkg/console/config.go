@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/pluralsh/plural-cli/pkg/config"
 )
 
 const (
@@ -72,10 +74,5 @@ func (conf *Config) Save() error {
 		return err
 	}
 
-	f := configFile()
-	if err := os.MkdirAll(filepath.Dir(f), os.ModePerm); err != nil {
-		return err
-	}
-
-	return os.WriteFile(f, io, 0644)
+	return config.WriteSecret(configFile(), io)
 }

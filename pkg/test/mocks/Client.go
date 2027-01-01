@@ -286,36 +286,6 @@ func (_m *Client) DeleteTrust(id string) error {
 	return r0
 }
 
-// DeviceLogin provides a mock function with no fields
-func (_m *Client) DeviceLogin() (*api.DeviceLogin, error) {
-	ret := _m.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for DeviceLogin")
-	}
-
-	var r0 *api.DeviceLogin
-	var r1 error
-	if rf, ok := ret.Get(0).(func() (*api.DeviceLogin, error)); ok {
-		return rf()
-	}
-	if rf, ok := ret.Get(0).(func() *api.DeviceLogin); ok {
-		r0 = rf()
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*api.DeviceLogin)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func() error); ok {
-		r1 = rf()
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
 // GetConsoleInstances provides a mock function with no fields
 func (_m *Client) GetConsoleInstances() ([]*gqlclient.ConsoleInstanceFragment, error) {
 	ret := _m.Called()
@@ -746,34 +716,6 @@ func (_m *Client) OidcToken(provider gqlclient.ExternalOidcProvider, token strin
 
 	if rf, ok := ret.Get(1).(func(gqlclient.ExternalOidcProvider, string, string) error); ok {
 		r1 = rf(provider, token, email)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// PollLoginToken provides a mock function with given fields: token
-func (_m *Client) PollLoginToken(token string) (string, error) {
-	ret := _m.Called(token)
-
-	if len(ret) == 0 {
-		panic("no return value specified for PollLoginToken")
-	}
-
-	var r0 string
-	var r1 error
-	if rf, ok := ret.Get(0).(func(string) (string, error)); ok {
-		return rf(token)
-	}
-	if rf, ok := ret.Get(0).(func(string) string); ok {
-		r0 = rf(token)
-	} else {
-		r0 = ret.Get(0).(string)
-	}
-
-	if rf, ok := ret.Get(1).(func(string) error); ok {
-		r1 = rf(token)
 	} else {
 		r1 = ret.Error(1)
 	}
